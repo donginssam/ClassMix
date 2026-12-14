@@ -1,5 +1,4 @@
 import { useMemo, useState } from "react";
-import { toast } from "sonner";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -24,7 +23,7 @@ import { Label } from "@/components/ui/label";
 import { setNumberPreview } from "@/domain/changes";
 import { hasRomanLetters } from "@/domain/normalize";
 import { cleanReading, isHangulOnly, MAX_STUDENT_NUMBER } from "@/domain/numbering";
-import { api, errorMessage, type Gap, type Student } from "@/lib/api";
+import { api, type Gap, type Student } from "@/lib/api";
 import { useWorkspace } from "@/store/workspace";
 import { actions } from "./actions";
 import { useBoardUi } from "./uiStore";
@@ -173,17 +172,11 @@ function MemoDialog({ studentId, onClose }: { studentId: number | null; onClose:
 }
 
 function MemoDialogBody({ student, onClose }: { student: Student; onClose: () => void }) {
-  const refresh = useWorkspace((s) => s.refresh);
+  const mutate = useWorkspace((s) => s.mutate);
   const [value, setValue] = useState(student.memo ?? "");
 
   const submit = async () => {
-    try {
-      await api.setMemo(student.id, value.trim() || null);
-      await refresh();
-      onClose();
-    } catch (e) {
-      toast.error("메모를 저장하지 못했습니다.", { description: errorMessage(e) });
-    }
+    if (await mutate(() => api.setMemo(student.id, value.trim() || null), "메모를 저장하지 못했습니다.")) onClose();
   };
 
   return (

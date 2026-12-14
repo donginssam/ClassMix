@@ -50,7 +50,7 @@ export function PdfImportDialog({
   onApplied?: () => void;
 }) {
   const students = useWorkspace((s) => s.students);
-  const refresh = useWorkspace((s) => s.refresh);
+  const mutate = useWorkspace((s) => s.mutate);
   const sessionId = useWorkspace((s) => s.workspace?.sessionId);
   const [stage, setStage] = useState<Stage>({ kind: "pick" });
   const parsing = useRef<AbortController | null>(null);
@@ -115,28 +115,27 @@ export function PdfImportDialog({
   };
 
   const apply = async ({ path, sha256, sessionId: reviewSession, parsed }: PdfReview, links: LinkMap) => {
+    if (reviewSession !== useWorkspace.getState().workspace?.sessionId) return;
     setStage({ kind: "applying" });
-    try {
-      const rows: PdfRowInput[] = parsed.rows.map(toInput);
-      const linkList: PdfLink[] = [...links].map(([i, l]) => ({
-        rowIndex: i,
-        studentId: l.studentId,
-        method: l.method,
-      }));
-      const rep = await api.applyPdfMapping(reviewSession, path, sha256, rows, linkList);
-      await refresh();
-      if (reviewSession !== useWorkspace.getState().workspace?.sessionId) return;
-      toast.success(`기준성적을 ${rep.linked}명에게 반영했습니다.`, {
-        description: rep.unlinkedRows > 0 ? `연결하지 않은 PDF 행 ${rep.unlinkedRows}개는 저장만 했습니다.` : undefined,
-      });
-      onOpenChange(false);
-      setStage({ kind: "pick" });
-      onApplied?.();
-    } catch (e) {
-      if (reviewSession !== useWorkspace.getState().workspace?.sessionId) return;
-      toast.error("반영하지 못했습니다.", { description: errorMessage(e) });
-      setStage({ kind: "pick" });
-    }
+    const rows: PdfRowInput[] = parsed.rows.map(toInput);
+    const linkList: PdfLink[] = [...links].map(([i, l]) => ({
+      rowIndex: i,
+      studentId: l.studentId,
+      method: l.method,
+    }));
+    const result = await mutate(
+      () => api.applyPdfMapping(reviewSession, path, sha256, rows, linkList),
+      "반영하지 못했습니다.",
+    );
+    if (reviewSession !== useWorkspace.getState().workspace?.sessionId) return;
+    setStage({ kind: "pick" });
+    if (!result) return;
+    const rep = result.value;
+    toast.success(`기준성적을 ${rep.linked}명에게 반영했습니다.`, {
+      description: rep.unlinkedRows > 0 ? `연결하지 않은 PDF 행 ${rep.unlinkedRows}개는 저장만 했습니다.` : undefined,
+    });
+    onOpenChange(false);
+    if (result.refreshed) onApplied?.();
   };
 
   return (

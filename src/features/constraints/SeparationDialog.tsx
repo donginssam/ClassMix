@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { RULE_KIND_LABEL, ruleViolations } from "@/domain/separation";
-import { api, errorMessage, type Rule, type RuleKind, type Student } from "@/lib/api";
+import { api, type Rule, type RuleKind, type Student } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useWorkspace } from "@/store/workspace";
 import { useBoardUi } from "@/features/board/uiStore";
@@ -106,7 +106,7 @@ export function SeparationDialog({ onOpenTwins }: { onOpenTwins: () => void }) {
 }
 
 function NewRuleForm({ kind, students, preselect }: { kind: RuleKind; students: Student[]; preselect: number[] }) {
-  const refresh = useWorkspace((s) => s.refresh);
+  const mutate = useWorkspace((s) => s.mutate);
   const [leader, setLeader] = useState<number | null>(kind === "one_to_many" ? (preselect[0] ?? null) : null);
   const [members, setMembers] = useState<number[]>(kind === "one_to_many" ? [] : preselect);
   const [reason, setReason] = useState("");
@@ -117,23 +117,23 @@ function NewRuleForm({ kind, students, preselect }: { kind: RuleKind; students: 
   const canSave = leaderMode ? leader != null && members.length >= 1 : members.length >= 2;
 
   const save = async () => {
-    try {
-      await api.createRule({
-        kind,
-        reason: reason.trim() || null,
-        members: [
-          ...(leaderMode && leader != null ? [{ studentId: leader, role: "leader" as const }] : []),
-          ...members.map((id) => ({ studentId: id, role: "member" as const })),
-        ],
-      });
-      await refresh();
-      setLeader(null);
-      setMembers([]);
-      setReason("");
-      toast.success(`${RULE_KIND_LABEL[kind]} 규칙을 만들었습니다.`);
-    } catch (e) {
-      toast.error("규칙을 만들지 못했습니다.", { description: errorMessage(e) });
-    }
+    const saved = await mutate(
+      () =>
+        api.createRule({
+          kind,
+          reason: reason.trim() || null,
+          members: [
+            ...(leaderMode && leader != null ? [{ studentId: leader, role: "leader" as const }] : []),
+            ...members.map((id) => ({ studentId: id, role: "member" as const })),
+          ],
+        }),
+      "규칙을 만들지 못했습니다.",
+    );
+    if (!saved) return;
+    setLeader(null);
+    setMembers([]);
+    setReason("");
+    toast.success(`${RULE_KIND_LABEL[kind]} 규칙을 만들었습니다.`);
   };
 
   return (
@@ -191,7 +191,7 @@ function RuleList({
   classOf: (id: number) => number | undefined;
   readOnly: boolean;
 }) {
-  const refresh = useWorkspace((s) => s.refresh);
+  const mutate = useWorkspace((s) => s.mutate);
   const sorted = useMemo(
     () =>
       [...rules].sort((a, b) => {
@@ -202,22 +202,9 @@ function RuleList({
     [rules, classOf],
   );
 
-  const update = async (r: Rule, enabled: boolean, reason: string | null) => {
-    try {
-      await api.updateRule(r.id, enabled, reason);
-      await refresh();
-    } catch (e) {
-      toast.error("규칙을 바꾸지 못했습니다.", { description: errorMessage(e) });
-    }
-  };
-  const remove = async (r: Rule) => {
-    try {
-      await api.deleteRule(r.id);
-      await refresh();
-    } catch (e) {
-      toast.error("규칙을 지우지 못했습니다.", { description: errorMessage(e) });
-    }
-  };
+  const update = (r: Rule, enabled: boolean, reason: string | null) =>
+    mutate(() => api.updateRule(r.id, enabled, reason), "규칙을 바꾸지 못했습니다.");
+  const remove = (r: Rule) => mutate(() => api.deleteRule(r.id), "규칙을 지우지 못했습니다.");
 
   if (sorted.length === 0) return <p className="py-6 text-center text-sm text-muted-foreground">규칙이 없습니다.</p>;
 

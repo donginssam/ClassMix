@@ -432,7 +432,7 @@ fn load_payload(codec: Codec, id: i64, raw: Value) -> AppResult<ChangeSet> {
 
 /// 마지막 변경을 되돌린다. 되돌린 변경의 설명을 돌려준다(없으면 None).
 pub fn undo(conn: &mut Connection, codec: Codec) -> AppResult<Option<String>> {
-    undo_in_tx(conn, codec, None)
+    replay_history(conn, codec, HistoryAction::Undo(None))
 }
 
 pub fn undo_if_latest(
@@ -440,15 +440,37 @@ pub fn undo_if_latest(
     codec: Codec,
     target: UndoTarget,
 ) -> AppResult<Option<String>> {
-    undo_in_tx(conn, codec, Some(target))
+    replay_history(conn, codec, HistoryAction::Undo(Some(target)))
 }
 
-fn undo_in_tx(
+/// 되돌린 변경 중 가장 오래된 것을 다시 적용한다.
+pub fn redo(conn: &mut Connection, codec: Codec) -> AppResult<Option<String>> {
+    replay_history(conn, codec, HistoryAction::Redo)
+}
+
+enum HistoryAction {
+    Undo(Option<UndoTarget>),
+    Redo,
+}
+
+fn replay_history(
     conn: &mut Connection,
     codec: Codec,
-    target: Option<UndoTarget>,
+    action: HistoryAction,
 ) -> AppResult<Option<String>> {
     let tx = write_tx(conn)?;
+    let (query, target, undone) = match action {
+        HistoryAction::Undo(target) => (
+            "SELECT id, payload FROM change_log WHERE undone = 0 ORDER BY seq DESC LIMIT 1",
+            target,
+            true,
+        ),
+        HistoryAction::Redo => (
+            "SELECT id, payload FROM change_log WHERE undone = 1 ORDER BY seq ASC LIMIT 1",
+            None,
+            false,
+        ),
+    };
     if let Some(target) = target
         && data_version(&tx)? != target.data_version
     {
@@ -456,11 +478,7 @@ fn undo_in_tx(
     }
     let cc = class_count(&tx)?;
     let row: Option<(i64, Value)> = tx
-        .query_row(
-            "SELECT id, payload FROM change_log WHERE undone = 0 ORDER BY seq DESC LIMIT 1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
+        .query_row(query, [], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?;
     let Some((id, payload)) = row else {
         return Ok(None);
@@ -469,34 +487,14 @@ fn undo_in_tx(
         return Ok(None);
     }
     let cs = load_payload(codec, id, payload)?;
-    apply_in_tx(&tx, codec, &cs.inverse(), cc, Replay::History)?;
+    if undone {
+        apply_in_tx(&tx, codec, &cs.inverse(), cc, Replay::History)?;
+    } else {
+        apply_in_tx(&tx, codec, &cs, cc, Replay::History)?;
+    }
     tx.execute(
-        "UPDATE change_log SET undone = 1 WHERE id = ?1",
-        params![id],
-    )?;
-    tx.commit()?;
-    Ok(Some(cs.label))
-}
-
-/// 되돌린 변경 중 가장 오래된 것을 다시 적용한다.
-pub fn redo(conn: &mut Connection, codec: Codec) -> AppResult<Option<String>> {
-    let tx = write_tx(conn)?;
-    let cc = class_count(&tx)?;
-    let row: Option<(i64, Value)> = tx
-        .query_row(
-            "SELECT id, payload FROM change_log WHERE undone = 1 ORDER BY seq ASC LIMIT 1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    let Some((id, payload)) = row else {
-        return Ok(None);
-    };
-    let cs = load_payload(codec, id, payload)?;
-    apply_in_tx(&tx, codec, &cs, cc, Replay::History)?;
-    tx.execute(
-        "UPDATE change_log SET undone = 0 WHERE id = ?1",
-        params![id],
+        "UPDATE change_log SET undone = ?1 WHERE id = ?2",
+        params![undone, id],
     )?;
     tx.commit()?;
     Ok(Some(cs.label))

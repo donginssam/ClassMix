@@ -45,11 +45,11 @@ libc = "0.2"
 winreg = "0.56"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
-# Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
+# z에서는 비밀번호 키 유도 시간이 크게 늘어나므로 s로 용량을 줄인다.
 [profile.release]
 codegen-units = 1
 lto = true
-opt-level = 3
+opt-level = "s"
 panic = "abort"
 strip = true
 

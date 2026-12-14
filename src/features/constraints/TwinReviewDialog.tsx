@@ -11,7 +11,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { twinCandidates, type TwinCandidate } from "@/domain/siblings";
-import { api, errorMessage } from "@/lib/api";
+import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useWorkspace } from "@/store/workspace";
 import { studentLabel } from "./StudentPicker";
@@ -28,7 +28,7 @@ export function useTwinCandidates(): TwinCandidate[] {
 /** 쌍둥이 후보 검토: 후보마다 [쌍둥이로 등록] / [아님] / [나중에]. "가능" 등급은 기본으로 등록하지 않는다. */
 export function TwinReviewDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const candidates = useTwinCandidates();
-  const refresh = useWorkspace((s) => s.refresh);
+  const mutate = useWorkspace((s) => s.mutate);
   const byId = useWorkspace((s) => s.studentsById);
   const [choices, setChoices] = useState<Map<string, Choice>>(new Map());
   const [busy, setBusy] = useState(false);
@@ -44,14 +44,11 @@ export function TwinReviewDialog({ open, onClose }: { open: boolean; onClose: ()
     const dismiss = candidates.filter((c) => choices.get(c.key) === "dismiss").map((c) => c.studentIds);
     setBusy(true);
     try {
-      await api.resolveTwinCandidates(register, dismiss);
-      await refresh();
+      if (!(await mutate(() => api.resolveTwinCandidates(register, dismiss), "저장하지 못했습니다."))) return;
       toast.success(`쌍둥이 규칙 ${register.length}개를 만들었습니다.`, {
         description: dismiss.length ? `${dismiss.length}건은 "아님"으로 넘겨 다시 묻지 않습니다.` : undefined,
       });
       onClose();
-    } catch (e) {
-      toast.error("저장하지 못했습니다.", { description: errorMessage(e) });
     } finally {
       setBusy(false);
     }

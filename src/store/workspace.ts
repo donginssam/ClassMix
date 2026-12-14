@@ -27,6 +27,8 @@ interface WorkspaceState extends BoardData {
   setPendingReadingPrompt: (v: boolean) => void;
   /** 작업 파일·보드 데이터를 다시 읽는다 */
   refresh: () => Promise<void>;
+  /** void를 반환하는 저장도 성공과 실패를 구분한다. 파일이 바뀌면 결과를 버린다. */
+  mutate: <T>(operation: () => Promise<T>, failure: string) => Promise<{ value: T; refreshed: boolean } | undefined>;
   setWorkspace: (w: WorkspaceInfo | null) => Promise<void>;
   /** 변경 묶음을 적용하고 다시 읽는다. 성공하면 저장한 변경의 식별값을 돌려준다. */
   applyChange: (sessionId: number, cs: ChangeSet) => Promise<ChangeReceipt | null | undefined>;
@@ -111,23 +113,35 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     await updateTitle(workspace);
   };
 
-  const mutate = async <T>(operation: () => Promise<T>, failure: string): Promise<T | undefined> => {
+  const mutate: WorkspaceState["mutate"] = async (operation, failure) => {
+    const sessionId = get().workspace?.sessionId;
+    if (sessionId === undefined) return;
+    const current = () => get().workspace?.sessionId === sessionId;
+    let result;
     try {
-      return await operation();
+      result = { value: await operation(), refreshed: false };
     } catch (e) {
-      toast.error(failure, { description: errorMessage(e) });
-      return undefined;
-    } finally {
-      await refresh().catch(() => undefined);
+      if (current()) toast.error(failure, { description: errorMessage(e) });
     }
+    // 다른 창에서 바뀐 내용 등으로 저장이 거절되어도 최신 상태를 읽는다.
+    if (!current()) return;
+    try {
+      await refresh();
+      if (result) result.refreshed = true;
+    } catch (e) {
+      if (current())
+        toast.warning("화면을 새로 고치지 못했습니다.", {
+          description: result ? "변경 사항은 저장되었습니다. 작업 파일을 다시 열어 주세요." : errorMessage(e),
+        });
+    }
+    return current() ? result : undefined;
   };
 
-  const replay = (operation: () => Promise<string | null>, action: string, failure: string) =>
-    mutate(async () => {
-      const label = await operation();
-      if (label) toast(`${action}: ${label}`);
-      return label;
-    }, failure);
+  const replay = async (operation: () => Promise<string | null>, action: string, failure: string) => {
+    const label = (await mutate(operation, failure))?.value;
+    if (label) toast(`${action}: ${label}`);
+    return label;
+  };
 
   const undo = async () => {
     await replay(api.undoChange, "되돌리기", "되돌리지 못했습니다.");
@@ -153,7 +167,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         await updateTitle(workspace);
       }
     },
-    applyChange: (sessionId, cs) => mutate(() => api.applyChange(sessionId, cs), "변경하지 못했습니다."),
+    mutate,
+    applyChange: async (sessionId, cs) =>
+      (await mutate(() => api.applyChange(sessionId, cs), "변경하지 못했습니다."))?.value,
     undo,
     redo: async () => {
       await replay(api.redoChange, "다시 실행하기", "다시 실행하지 못했습니다.");

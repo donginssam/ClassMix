@@ -7,7 +7,19 @@ const host = process.env.TAURI_DEV_HOST;
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [
+    {
+      // Fontsource의 유니코드 범위는 유지하고 각 서체의 WOFF 대체 파일만 제외한다.
+      name: "classmix-woff2",
+      enforce: "pre",
+      transform(css, id) {
+        if (!id.includes("@fontsource/ibm-plex-sans-kr/") || !id.endsWith(".css")) return;
+        return css.replace(/,\s*url\([^)]+\.woff\)\s*format\(['"]woff['"]\)/g, "");
+      },
+    },
+    react(),
+    tailwindcss(),
+  ],
   resolve: {
     tsconfigPaths: true,
   },
