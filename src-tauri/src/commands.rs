@@ -265,12 +265,19 @@ pub struct OpenResult {
     pub warnings: Vec<String>,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum CreateResult {
+    Opened { workspace: WorkspaceInfo },
+    Saved { path: String, warning: String },
+}
+
 #[tauri::command]
 pub async fn create_work_file(
     app: AppHandle,
     state: State<'_, AppState>,
     path: String,
-) -> AppResult<WorkspaceInfo> {
+) -> AppResult<CreateResult> {
     let path = ensure_extension(&path, FILE_EXTENSION);
     let title = path
         .file_stem()
@@ -281,15 +288,32 @@ pub async fn create_work_file(
     Ok(info)
 }
 
-/// 새 작업 파일을 만들어 연다. 다 만든 뒤에만 지금 파일에서 바꾸므로, 실패하면 지금 파일이 그대로 열려 있다.
-/// 지금 파일 자리를 덮어쓸 때만 먼저 닫는다(Windows는 열린 파일을 교체할 수 없다). 그때 실패하면
-/// 기존 파일은 그대로 남아 있으므로 다시 열고, 같은 키가 맞으면 비밀번호를 다시 묻지 않는다.
-fn create_workspace(state: &AppState, path: &Path, title: &str) -> AppResult<WorkspaceInfo> {
+fn open_created(path: &Path) -> AppResult<(WorkspaceInfo, WorkFile)> {
+    let (conn, outcome) = db::open_existing(path)?;
+    let wf = WorkFile::new(path.to_path_buf(), conn, outcome.read_only)?;
+    Ok((workspace_info(&wf)?, wf))
+}
+
+fn create_workspace(state: &AppState, path: &Path, title: &str) -> AppResult<CreateResult> {
+    create_workspace_with(state, path, title, StagedFile::publish, open_created)
+}
+
+fn create_workspace_with(
+    state: &AppState,
+    path: &Path,
+    title: &str,
+    publish: impl FnOnce(StagedFile) -> AppResult<()>,
+    open: impl Fn(&Path) -> AppResult<(WorkspaceInfo, WorkFile)>,
+) -> AppResult<CreateResult> {
     let mut guard = state.lock_file()?;
     let replaces_current = match guard.as_ref() {
         Some(wf) => is_same_file(&wf.path, path)?,
         None => false,
     };
+    // 원본을 닫기 전에 새 DB를 실제로 열어 보고, 교체 전 임시 경로의 연결을 닫는다.
+    let staged = db::stage_new(path, title)?;
+    drop(open(staged.path())?);
+    // Windows에서는 열린 파일을 교체할 수 없다.
     let previous = if replaces_current {
         guard
             .take()
@@ -297,36 +321,37 @@ fn create_workspace(state: &AppState, path: &Path, title: &str) -> AppResult<Wor
     } else {
         None
     };
-    let created = db::create_new(path, title)
-        .and_then(|conn| WorkFile::new(path.to_path_buf(), conn, false))
-        .and_then(|wf| Ok((workspace_info(&wf)?, wf)));
-    match created {
-        Ok((info, wf)) => {
-            *guard = Some(wf);
-            Ok(info)
-        }
-        Err(error) => {
-            if let Some((previous_path, cipher)) = previous {
-                let mut wf = db::open_existing(&previous_path)
-                    .and_then(|(conn, outcome)| {
-                        WorkFile::new(previous_path, conn, outcome.read_only)
-                    })
-                    .map_err(|e| {
-                        AppError::FileClosed(format!(
-                            "새 작업 파일을 만들지 못했고, 지금 작업 파일도 다시 열지 못해 닫았습니다. \
+    if let Err(error) = publish(staged) {
+        if let Some((previous_path, cipher)) = previous {
+            let mut wf = db::open_existing(&previous_path)
+                .and_then(|(conn, outcome)| WorkFile::new(previous_path, conn, outcome.read_only))
+                .map_err(|e| {
+                    AppError::FileClosed(format!(
+                        "새 작업 파일을 만들지 못했고, 지금 작업 파일도 다시 열지 못해 닫았습니다. \
                              파일을 다시 열어 주세요. ({error}; {e})"
-                        ))
-                    })?;
-                if let Some(cipher) = cipher
-                    && matches!(crypto::verify_key(&wf.conn, &cipher), Ok(true))
-                {
-                    wf.cipher = Some(cipher);
-                }
-                *guard = Some(wf);
+                    ))
+                })?;
+            if let Some(cipher) = cipher
+                && matches!(crypto::verify_key(&wf.conn, &cipher), Ok(true))
+            {
+                wf.cipher = Some(cipher);
             }
-            Err(error)
+            *guard = Some(wf);
         }
+        return Err(error);
     }
+
+    // 교체가 커밋 지점이다. 여기부터는 원본 경로도 새 DB이므로 이전 키로 복구하지 않는다.
+    Ok(match open(path) {
+        Ok((workspace, wf)) => {
+            *guard = Some(wf);
+            CreateResult::Opened { workspace }
+        }
+        Err(error) => CreateResult::Saved {
+            path: path.to_string_lossy().into_owned(),
+            warning: error.to_string(),
+        },
+    })
 }
 
 #[tauri::command]
@@ -979,15 +1004,31 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn failed_replace_of_the_open_file_reopens_it_with_the_same_key() {
+    fn unwritable_staging_directory_keeps_the_open_session() {
         use std::os::unix::fs::PermissionsExt;
         let (dir, path, state) = unlocked_state();
-        let (_, session, _, _) = open_file_summary(&state);
-        // 폴더에 쓸 수 없게 해 임시 파일을 만들 수 없게 한다.
+        let before = open_file_summary(&state);
         let mode = |m| std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(m));
         mode(0o555).unwrap();
         let result = create_workspace(&state, &path, "새");
         mode(0o755).unwrap();
+        assert!(result.is_err());
+        assert_eq!(open_file_summary(&state), before);
+    }
+
+    #[test]
+    fn failed_replace_of_the_open_file_reopens_it_with_the_same_key() {
+        let (_dir, path, state) = unlocked_state();
+        let (_, session, _, _) = open_file_summary(&state);
+        let original = std::fs::read(&path).unwrap();
+        let result = create_workspace_with(
+            &state,
+            &path,
+            "새",
+            |_| Err(AppError::Other("교체 실패".into())),
+            open_created,
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), original);
         assert!(result.is_err());
         let (reopened, next_session, locked, students) = open_file_summary(&state);
         assert_eq!(reopened, path);
@@ -997,9 +1038,55 @@ mod tests {
     }
 
     #[test]
+    fn failed_staged_validation_preserves_disk_and_session() {
+        let (_dir, path, state) = unlocked_state();
+        let before = open_file_summary(&state);
+        let original = std::fs::read(&path).unwrap();
+        let result = create_workspace_with(&state, &path, "새", StagedFile::publish, |temp| {
+            assert_ne!(temp, path);
+            let (_, wf) = open_created(temp)?;
+            wf.conn.execute("DELETE FROM meta", [])?;
+            Ok((workspace_info(&wf)?, wf))
+        });
+        assert!(matches!(result, Err(AppError::Db(_))));
+        assert_eq!(open_file_summary(&state), before);
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn failed_reopen_after_create_reports_committed_database() {
+        let (dir, path, state) = unlocked_state();
+        let before = open_file_summary(&state);
+        for target in [dir.path().join("다른.mix"), path.clone()] {
+            let result = create_workspace_with(&state, &target, "새", StagedFile::publish, |p| {
+                if p == target {
+                    return Err(AppError::Other("재열기 실패".into()));
+                }
+                open_created(p)
+            })
+            .unwrap();
+            assert!(
+                matches!(result, CreateResult::Saved { path, warning } if Path::new(&path) == target && warning.contains("재열기 실패"))
+            );
+            if target == path {
+                assert!(state.lock_file().unwrap().is_none());
+            } else {
+                assert_eq!(open_file_summary(&state), before);
+            }
+            let (info, _) = open_created(&target).unwrap();
+            assert_eq!(info.title, "새");
+            assert!(!info.encrypted && info.student_count == 0);
+        }
+    }
+
+    #[test]
     fn creating_over_the_open_file_replaces_it() {
         let (_dir, path, state) = unlocked_state();
-        let info = create_workspace(&state, &path, "새").unwrap();
+        let CreateResult::Opened { workspace: info } =
+            create_workspace(&state, &path, "새").unwrap()
+        else {
+            panic!("새 파일 열기 실패")
+        };
         assert!(!info.encrypted && info.student_count == 0);
         let (opened, _, locked, students) = open_file_summary(&state);
         assert_eq!(opened, path);

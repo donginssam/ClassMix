@@ -135,9 +135,8 @@ pub fn empty_database(staged: &StagedFile) -> AppResult<Connection> {
     Ok(conn)
 }
 
-/// 새 작업 파일을 만든다. 같은 경로에 파일이 있으면(저장 대화상자에서 덮어쓰기 확인을 받은 경우)
-/// 새 파일을 다 만든 뒤에 바꿔 넣으므로, 만들다 실패해도 기존 파일은 그대로 남는다.
-pub fn create_new(path: &Path, title: &str) -> AppResult<Connection> {
+/// 대상 경로를 바꾸지 않고 새 DB를 완성한다. 호출자가 검증 후 publish한다.
+pub fn stage_new(path: &Path, title: &str) -> AppResult<StagedFile> {
     ensure_local_volume(path)?;
     let staged = StagedFile::new(path)?;
     {
@@ -148,7 +147,12 @@ pub fn create_new(path: &Path, title: &str) -> AppResult<Connection> {
             params![title, env!("APP_VERSION"), ts],
         )?;
     }
-    staged.publish()?;
+    Ok(staged)
+}
+
+#[cfg(test)]
+pub fn create_new(path: &Path, title: &str) -> AppResult<Connection> {
+    stage_new(path, title)?.publish()?;
     Ok(open_existing(path)?.0)
 }
 

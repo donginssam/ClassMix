@@ -1,7 +1,7 @@
 /** 작업 파일(.mix) 새로 만들기·열기·저장·닫기 동작. */
 import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import { toast } from "sonner";
-import { api, errorMessage } from "@/lib/api";
+import { api, type CreateResult, errorMessage } from "@/lib/api";
 import { fileNameOf } from "@/lib/path";
 import { useBoardUi } from "@/features/board/uiStore";
 import { useWorkspace } from "@/store/workspace";
@@ -17,18 +17,37 @@ function defaultFileName() {
 export async function createWorkFileWithDialog(): Promise<boolean> {
   const path = await save({ title: "새 반편성 파일 만들기", defaultPath: defaultFileName(), filters: MIX_FILTER });
   if (!path) return false;
+  let result: CreateResult;
   try {
-    const ws = await api.createWorkFile(path);
-    await useWorkspace.getState().setWorkspace(ws);
-    toast.success(`${ws.fileName} 파일을 만들었습니다.`);
-    return true;
+    result = await api.createWorkFile(path);
   } catch (e) {
     toast.error("파일을 만들지 못했습니다.", { description: errorMessage(e) });
-    // 만들지 못하면 지금 파일이 그대로(덮어쓰려던 경우 다시) 열려 있다. 화면을 Rust 상태와 맞춘다.
-    await useWorkspace
-      .getState()
-      .refresh()
-      .catch(() => undefined);
+    await syncAfterCreate();
+    return false;
+  }
+  if (result.status === "saved") {
+    toast.warning("파일을 만들었지만 열지 못했습니다. 다시 열어 주세요.", {
+      description: `${result.path}\n${result.warning}`,
+    });
+    await syncAfterCreate();
+  } else if (await syncAfterCreate()) {
+    toast.success(`${result.workspace.fileName} 파일을 만들었습니다.`);
+  } else {
+    toast.warning("파일을 만들었지만 화면을 갱신하지 못했습니다. 다시 열어 주세요.", {
+      description: result.workspace.path,
+    });
+  }
+  return true;
+}
+
+// 교체 실패 시에도 원본을 다시 열면서 세션이 바뀔 수 있다.
+async function syncAfterCreate(): Promise<boolean> {
+  try {
+    await useWorkspace.getState().refresh();
+    return true;
+  } catch {
+    // 이전 보드에서 새 파일을 편집하지 않도록 한다.
+    await useWorkspace.getState().setWorkspace(null);
     return false;
   }
 }

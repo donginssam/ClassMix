@@ -22,6 +22,9 @@ export interface WorkspaceInfo {
   sessionId: number;
 }
 
+export type CreateResult =
+  { status: "opened"; workspace: WorkspaceInfo } | { status: "saved"; path: string; warning: string };
+
 export interface OpenResult {
   workspace: WorkspaceInfo;
   warnings: string[];
@@ -231,7 +234,7 @@ export function errorMessage(e: unknown): string {
 const SHA256_HEX_LENGTH = 64;
 
 export const api = {
-  createWorkFile: (path: string) => invoke<WorkspaceInfo>("create_work_file", { path }),
+  createWorkFile: (path: string) => invoke<CreateResult>("create_work_file", { path }),
   openWorkFile: (path: string) => invoke<OpenResult>("open_work_file", { path }),
   closeWorkFile: () => invoke<void>("close_work_file"),
   getWorkspaceSnapshot: (includeHistory: boolean, knownRosterVersion: string | null) =>
