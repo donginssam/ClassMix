@@ -24,6 +24,11 @@ export async function createWorkFileWithDialog(): Promise<boolean> {
     return true;
   } catch (e) {
     toast.error("파일을 만들지 못했습니다.", { description: errorMessage(e) });
+    // 만들지 못하면 지금 파일이 그대로(덮어쓰려던 경우 다시) 열려 있다. 화면을 Rust 상태와 맞춘다.
+    await useWorkspace
+      .getState()
+      .refresh()
+      .catch(() => undefined);
     return false;
   }
 }

@@ -276,13 +276,57 @@ pub async fn create_work_file(
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "반편성".into());
-    state.close();
-    let conn = db::create_new(&path, &title)?;
-    let wf = WorkFile::new(path.clone(), conn, false)?;
-    let info = workspace_info(&wf)?;
-    *state.lock_file()? = Some(wf);
+    let info = create_workspace(&state, &path, &title)?;
     remember(&app, &path);
     Ok(info)
+}
+
+/// 새 작업 파일을 만들어 연다. 다 만든 뒤에만 지금 파일에서 바꾸므로, 실패하면 지금 파일이 그대로 열려 있다.
+/// 지금 파일 자리를 덮어쓸 때만 먼저 닫는다(Windows는 열린 파일을 교체할 수 없다). 그때 실패하면
+/// 기존 파일은 그대로 남아 있으므로 다시 열고, 같은 키가 맞으면 비밀번호를 다시 묻지 않는다.
+fn create_workspace(state: &AppState, path: &Path, title: &str) -> AppResult<WorkspaceInfo> {
+    let mut guard = state.lock_file()?;
+    let replaces_current = match guard.as_ref() {
+        Some(wf) => is_same_file(&wf.path, path)?,
+        None => false,
+    };
+    let previous = if replaces_current {
+        guard
+            .take()
+            .map(|mut wf| (wf.path.clone(), wf.cipher.take()))
+    } else {
+        None
+    };
+    let created = db::create_new(path, title)
+        .and_then(|conn| WorkFile::new(path.to_path_buf(), conn, false))
+        .and_then(|wf| Ok((workspace_info(&wf)?, wf)));
+    match created {
+        Ok((info, wf)) => {
+            *guard = Some(wf);
+            Ok(info)
+        }
+        Err(error) => {
+            if let Some((previous_path, cipher)) = previous {
+                let mut wf = db::open_existing(&previous_path)
+                    .and_then(|(conn, outcome)| {
+                        WorkFile::new(previous_path, conn, outcome.read_only)
+                    })
+                    .map_err(|e| {
+                        AppError::FileClosed(format!(
+                            "새 작업 파일을 만들지 못했고, 지금 작업 파일도 다시 열지 못해 닫았습니다. \
+                             파일을 다시 열어 주세요. ({error}; {e})"
+                        ))
+                    })?;
+                if let Some(cipher) = cipher
+                    && matches!(crypto::verify_key(&wf.conn, &cipher), Ok(true))
+                {
+                    wf.cipher = Some(cipher);
+                }
+                *guard = Some(wf);
+            }
+            Err(error)
+        }
+    }
 }
 
 #[tauri::command]
@@ -894,6 +938,83 @@ mod tests {
     }
 
     const TEST_PASSWORD: &str = "교무실-비밀번호-2026";
+
+    fn unlocked_state() -> (tempfile::TempDir, PathBuf, AppState) {
+        let (dir, path, state) = locked_state();
+        state
+            .with_file_even_locked(|wf| {
+                let header = crypto::header(&wf.conn)?.unwrap();
+                wf.cipher = Some(crypto::unlock(&header, TEST_PASSWORD)?);
+                Ok(())
+            })
+            .unwrap();
+        (dir, path, state)
+    }
+
+    /// (경로, 세션, 잠김 여부, 학생 수)
+    fn open_file_summary(state: &AppState) -> (PathBuf, u64, bool, i64) {
+        state
+            .with_file_even_locked(|wf| {
+                let info = workspace_info(wf)?;
+                Ok((
+                    wf.path.clone(),
+                    wf.session_id,
+                    wf.locked(),
+                    info.student_count,
+                ))
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn failed_create_keeps_the_open_file_and_its_key() {
+        let (dir, path, state) = unlocked_state();
+        let before = open_file_summary(&state);
+        let target = dir.path().join("없는 폴더").join("새.mix");
+        assert!(create_workspace(&state, &target, "새").is_err());
+        assert_eq!(open_file_summary(&state), before);
+        assert_eq!(before.0, path);
+        assert!(!before.2 && before.3 == 240);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_replace_of_the_open_file_reopens_it_with_the_same_key() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, path, state) = unlocked_state();
+        let (_, session, _, _) = open_file_summary(&state);
+        // 폴더에 쓸 수 없게 해 임시 파일을 만들 수 없게 한다.
+        let mode = |m| std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(m));
+        mode(0o555).unwrap();
+        let result = create_workspace(&state, &path, "새");
+        mode(0o755).unwrap();
+        assert!(result.is_err());
+        let (reopened, next_session, locked, students) = open_file_summary(&state);
+        assert_eq!(reopened, path);
+        assert_ne!(next_session, session, "닫았다가 다시 열었으므로 새 세션");
+        assert!(!locked, "같은 키로 다시 열려 비밀번호를 다시 묻지 않는다");
+        assert_eq!(students, 240, "기존 파일 내용은 그대로");
+    }
+
+    #[test]
+    fn creating_over_the_open_file_replaces_it() {
+        let (_dir, path, state) = unlocked_state();
+        let info = create_workspace(&state, &path, "새").unwrap();
+        assert!(!info.encrypted && info.student_count == 0);
+        let (opened, _, locked, students) = open_file_summary(&state);
+        assert_eq!(opened, path);
+        assert!(!locked && students == 0);
+    }
+
+    #[test]
+    fn creating_elsewhere_switches_to_the_new_file() {
+        let (dir, _path, state) = unlocked_state();
+        let target = dir.path().join("새.mix");
+        create_workspace(&state, &target, "새").unwrap();
+        let (opened, _, locked, students) = open_file_summary(&state);
+        assert_eq!(opened, target);
+        assert!(!locked && students == 0);
+    }
 
     fn encryption_state(path: &Path) -> (AppState, u64) {
         let conn = db::open_existing(path).unwrap().0;
