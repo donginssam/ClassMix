@@ -15,7 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { matchPdfRows, type Match, type MatchResult } from "@/domain/matching";
+import { matchPdfRows, rowsOfGrade, type Match, type MatchResult } from "@/domain/matching";
 import type { PdfParseResult, PdfRow } from "@/domain/pdfTable";
 import { api, errorMessage, type PdfLink, type PdfRowInput, type Student } from "@/lib/api";
 import { useDevSamples } from "@/lib/useDevSamples";
@@ -75,7 +75,7 @@ export function PdfImportDialog({
       controller.signal.throwIfAborted();
       const { sha256, bytes } = await api.readPdfFile(path);
       controller.signal.throwIfAborted();
-      const parsed = await parsePdf(bytes, controller.signal);
+      let parsed = await parsePdf(bytes, controller.signal);
       controller.signal.throwIfAborted();
       const current = useWorkspace.getState();
       if (loadedFor !== current.workspace?.sessionId) return;
@@ -83,6 +83,17 @@ export function PdfImportDialog({
         setStage({ kind: "pick", error: parsed.problems.join(" ") || "PDF에서 학생 행을 찾지 못했습니다." });
         return;
       }
+      const grade = current.workspace?.targetGrade ?? null;
+      const { rows, excluded } = rowsOfGrade(parsed.rows, grade);
+      if (rows.length === 0) {
+        setStage({
+          kind: "pick",
+          error: `이 PDF에는 ${grade} 학생이 없습니다. 이 작업 파일의 학년이 맞는지 확인하세요.`,
+        });
+        return;
+      }
+      if (excluded > 0)
+        parsed = { ...parsed, rows, problems: [...parsed.problems, `다른 학년 ${excluded}행은 제외했습니다.`] };
       const match = matchPdfRows(parsed.rows, current.students);
       setStage({ kind: "review", path, sha256, sessionId: loadedFor, parsed, match });
     } catch (e) {

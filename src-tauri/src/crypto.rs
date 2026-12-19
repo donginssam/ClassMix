@@ -862,7 +862,7 @@ mod tests {
         assert_eq!(snapshot(&encrypted, codec), before);
         assert_all_tokens(&encrypted);
         let xlsx = dir.path().join("왕복.xlsx");
-        crate::export::export_xlsx(&encrypted, codec, &xlsx).unwrap();
+        crate::export::export_xlsx(&encrypted, codec, None, &xlsx).unwrap();
         assert!(xlsx.is_file());
     }
 
@@ -972,7 +972,7 @@ mod tests {
         assert_all_tokens(&conn);
         let after_ops = snapshot(&conn, codec);
         let out_enc = _d.path().join("enc.xlsx");
-        export::export_xlsx(&conn, codec, &out_enc).unwrap();
+        export::export_xlsx(&conn, codec, None, &out_enc).unwrap();
         drop(conn);
 
         // 다시 열기: 잘못된 비밀번호는 거절, 맞으면 같은 내용
@@ -989,7 +989,7 @@ mod tests {
         let mut conn = conn;
         disable(&mut conn, &reopened).unwrap();
         let out_plain = _d.path().join("plain.xlsx");
-        export::export_xlsx(&conn, PLAIN, &out_plain).unwrap();
+        export::export_xlsx(&conn, PLAIN, None, &out_plain).unwrap();
         let rows = |p: &Path| {
             parse_roster(p)
                 .unwrap()
@@ -1120,7 +1120,8 @@ mod tests {
         let plain_file = dir.path().join("plain.mix");
         let enc_file = dir.path().join("enc.mix");
         let bytes = std::fs::read(fixture()).unwrap();
-        let plan = || plan_import("sample.xlsx", parse_roster(&fixture()).unwrap()).unwrap();
+        let plan =
+            || plan_import("sample.xlsx", "2학년", parse_roster(&fixture()).unwrap()).unwrap();
 
         let mut a = crate::db::create_new(&plain_file, "a").unwrap();
         apply_import(&mut a, PLAIN, "sample.xlsx", &bytes, &plan()).unwrap();
@@ -1779,7 +1780,7 @@ mod tests {
             [],
         )
         .unwrap();
-        assert!(export::export_xlsx(&conn, codec, &_d.path().join("x.xlsx")).is_err());
+        assert!(export::export_xlsx(&conn, codec, None, &_d.path().join("x.xlsx")).is_err());
     }
 
     #[test]

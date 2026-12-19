@@ -1,43 +1,60 @@
 /** 작업 파일(.mix) 새로 만들기·열기·저장·닫기 동작. */
 import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import { toast } from "sonner";
-import { api, type CreateResult, errorMessage } from "@/lib/api";
+import { api, type CreatedFile, errorMessage, type XlsxSource } from "@/lib/api";
 import { fileNameOf } from "@/lib/path";
 import { useBoardUi } from "@/features/board/uiStore";
 import { useWorkspace } from "@/store/workspace";
 
 const MIX_FILTER = [{ name: "ClassMix 작업 파일", extensions: ["mix"] }];
 
-function defaultFileName() {
+function defaultFileName(grade = "") {
   const now = new Date();
   const year = now.getFullYear() + (now.getMonth() >= 2 ? 1 : 0);
-  return `${year}_반편성.mix`;
+  // 파일 이름에 쓸 수 없는 글자는 뺀다(학년 값은 XLSX에서 온다).
+  const part = grade.replace(/[^\p{L}\p{N}]/gu, "");
+  return `${year}_${part ? `${part}_` : ""}반편성.mix`;
 }
 
-export async function createWorkFileWithDialog(): Promise<boolean> {
-  const path = await save({ title: "새 반편성 파일 만들기", defaultPath: defaultFileName(), filters: MIX_FILTER });
-  if (!path) return false;
-  let result: CreateResult;
+/**
+ * 저장 위치를 고르고 XLSX의 한 학년으로 작업 파일을 만든다. 취소했거나 실패하면 null.
+ * `opened`이면 가져오기 결과를 보여 준 뒤 `finishCreate`로 화면을 바꾼다.
+ */
+export async function createWorkFileWithDialog(
+  source: XlsxSource,
+  defaultPath: string | null = null,
+): Promise<CreatedFile | null> {
+  const path = await save({
+    title: "새 반편성 파일 만들기",
+    defaultPath: defaultPath ?? defaultFileName(source.grade),
+    filters: MIX_FILTER,
+  });
+  if (!path) return null;
+  let result: CreatedFile;
   try {
-    result = await api.createWorkFile(path);
+    result = await api.createWorkFile(path, source);
   } catch (e) {
     toast.error("파일을 만들지 못했습니다.", { description: errorMessage(e) });
     await syncAfterCreate();
-    return false;
+    return null;
   }
   if (result.status === "saved") {
     toast.warning("파일을 만들었지만 열지 못했습니다. 다시 열어 주세요.", {
       description: `${result.path}\n${result.warning}`,
     });
     await syncAfterCreate();
-  } else if (await syncAfterCreate()) {
-    toast.success(`${result.workspace.fileName} 파일을 만들었습니다.`);
+  }
+  return result;
+}
+
+export async function finishCreate({ workspace }: Extract<CreatedFile, { status: "opened" }>): Promise<void> {
+  if (await syncAfterCreate()) {
+    toast.success(`${workspace.fileName} 파일을 만들었습니다.`);
   } else {
     toast.warning("파일을 만들었지만 화면을 갱신하지 못했습니다. 다시 열어 주세요.", {
-      description: result.workspace.path,
+      description: workspace.path,
     });
   }
-  return true;
 }
 
 // 교체 실패 시에도 원본을 다시 열면서 세션이 바뀔 수 있다.

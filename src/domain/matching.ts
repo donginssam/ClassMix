@@ -40,6 +40,19 @@ export interface MatchResult {
 
 const seat = (c: number | null, n: number | null) => `${c}-${n}`;
 
+const gradeNumber = (grade: string | null) => grade?.match(/\d+/)?.[0];
+
+/**
+ * 작업 파일의 진급학년에 해당하는 PDF 행만 남긴다. PDF에 다른 학년이 함께 있으면
+ * 반·번호나 이름이 같은 다른 학년 학생에게 잘못 연결될 수 있다.
+ */
+export function rowsOfGrade(rows: PdfRow[], targetGrade: string | null): { rows: PdfRow[]; excluded: number } {
+  const target = gradeNumber(targetGrade);
+  if (!target) return { rows, excluded: 0 };
+  const kept = rows.filter((r) => gradeNumber(r.grade) === target);
+  return { rows: kept, excluded: rows.length - kept.length };
+}
+
 export function matchPdfRows(rows: PdfRow[], students: MatchStudent[]): MatchResult {
   const matches: Match[] = [];
   const usedStudents = new Set<number>();

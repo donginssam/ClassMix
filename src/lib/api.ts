@@ -22,8 +22,39 @@ export interface WorkspaceInfo {
   sessionId: number;
 }
 
-export type CreateResult =
-  { status: "opened"; workspace: WorkspaceInfo } | { status: "saved"; path: string; warning: string };
+export interface GradeCount {
+  /** XLSX `진급학년` 값 그대로(비어 있을 수 있음) */
+  grade: string;
+  students: number;
+}
+
+export interface GradeOption extends GradeCount {
+  classCount: number;
+  /** 이 학년을 가져올 수 없는 이유 */
+  error: string | null;
+}
+
+export interface XlsxPreview {
+  sha256: string;
+  grades: GradeOption[];
+}
+
+/** 화면에서 확인한 XLSX와 고른 진급학년 */
+export interface XlsxSource {
+  path: string;
+  sha256: string;
+  grade: string;
+}
+
+export type CreatedFile = { report: ImportReport } & (
+  { status: "opened"; workspace: WorkspaceInfo } | { status: "saved"; path: string; warning: string }
+);
+
+/** 함께 내보낼 다른 학년 작업 파일 */
+export interface MergeFile {
+  path: string;
+  password: string | null;
+}
 
 export interface OpenResult {
   workspace: WorkspaceInfo;
@@ -49,6 +80,8 @@ export interface ImportReport {
   imported: number;
   warnings: string[];
   targetGrade: string;
+  /** 같은 XLSX에 있지만 이 작업 파일에는 넣지 않은 진급학년 */
+  otherGrades: GradeCount[];
   classCount: number;
   classes: ClassSummary[];
   sameNameGroups: string[][];
@@ -177,6 +210,7 @@ export interface ChangeSet {
 
 export interface ExportReport {
   path: string;
+  grades: string[];
   rows: number;
   changedStudents: number;
 }
@@ -234,7 +268,8 @@ export function errorMessage(e: unknown): string {
 const SHA256_HEX_LENGTH = 64;
 
 export const api = {
-  createWorkFile: (path: string) => invoke<CreateResult>("create_work_file", { path }),
+  previewXlsx: (path: string) => invoke<XlsxPreview>("preview_xlsx", { path }),
+  createWorkFile: (path: string, source: XlsxSource) => invoke<CreatedFile>("create_work_file", { path, source }),
   openWorkFile: (path: string) => invoke<OpenResult>("open_work_file", { path }),
   closeWorkFile: () => invoke<void>("close_work_file"),
   getWorkspaceSnapshot: (includeHistory: boolean, knownRosterVersion: string | null) =>
@@ -243,8 +278,6 @@ export const api = {
   saveWorkFileCopy: (path: string) => invoke<string>("save_work_file_copy", { path }),
   listRecentFiles: () => invoke<RecentFile[]>("list_recent_files"),
   removeRecentFile: (path: string) => invoke<void>("remove_recent_file", { path }),
-  importXlsx: (sessionId: number, path: string) =>
-    invoke<{ report: ImportReport; workspace: WorkspaceInfo }>("import_xlsx", { sessionId, path }),
   readPdfFile: async (path: string) => {
     const response = new Uint8Array(await invoke<ArrayBuffer>("read_pdf_file", { path }));
     // Rust의 바이너리 응답은 SHA-256 16진수 64바이트 뒤에 PDF 원본이 이어진다.
@@ -266,7 +299,10 @@ export const api = {
   deleteRule: (id: number) => invoke<void>("delete_rule", { id }),
   resolveTwinCandidates: (register: number[][], dismiss: number[][]) =>
     invoke<void>("resolve_twin_candidates", { register, dismiss }),
-  exportXlsx: (path: string) => invoke<ExportReport>("export_xlsx", { path }),
+  sourceGrades: () => invoke<GradeCount[]>("source_grades"),
+  checkMergeFile: (sessionId: number, file: MergeFile) => invoke<GradeCount[]>("check_merge_file", { sessionId, file }),
+  exportXlsx: (sessionId: number, path: string, merge: MergeFile | null) =>
+    invoke<ExportReport>("export_xlsx", { sessionId, path, merge }),
   unlockWorkFile: (password: string) => invoke<WorkspaceInfo>("unlock_work_file", { password }),
   enableEncryption: (password: string) => invoke<WorkspaceInfo>("enable_encryption", { password }),
   disableEncryption: (password: string) => invoke<WorkspaceInfo>("disable_encryption", { password }),

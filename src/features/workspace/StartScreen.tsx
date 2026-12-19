@@ -7,7 +7,7 @@ import { registerAssociation, SettingsDialog, useAssociationStatus } from "@/fea
 import { ShortcutsDialog } from "@/features/settings/ShortcutsDialog";
 import { api, type RecentFile } from "@/lib/api";
 import { appDescription, classMixIcon } from "@/lib/brand";
-import { createWorkFileWithDialog, openWorkFilePath, openWorkFileWithDialog } from "@/lib/fileActions";
+import { openWorkFilePath, openWorkFileWithDialog } from "@/lib/fileActions";
 import { isHelpKey, shortcut } from "@/lib/platform";
 import { useFileDrop } from "@/lib/useFileDrop";
 import { cn } from "@/lib/utils";
@@ -18,7 +18,7 @@ function formatDate(iso: string) {
   return d.toLocaleString("ko-KR", { dateStyle: "medium", timeStyle: "short" });
 }
 
-export function StartScreen() {
+export function StartScreen({ onCreate }: { onCreate: () => void }) {
   const [recent, setRecent] = useState<RecentFile[]>([]);
   const [busy, setBusy] = useState(false);
 
@@ -62,7 +62,7 @@ export function StartScreen() {
       const key = e.key.toLowerCase();
       if (mod && !e.shiftKey && key === "n") {
         e.preventDefault();
-        void run(createWorkFileWithDialog);
+        if (!busyRef.current) onCreate();
       } else if (mod && !e.shiftKey && key === "o") {
         e.preventDefault();
         void run(openWorkFileWithDialog);
@@ -73,7 +73,7 @@ export function StartScreen() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [dialogOpen, run]);
+  }, [dialogOpen, onCreate, run]);
 
   return (
     <div className="relative flex min-h-full flex-col">
@@ -135,7 +135,7 @@ export function StartScreen() {
                 size="lg"
                 className="h-12 flex-auto justify-start gap-2 rounded-lg bg-welcome-accent px-3.5 text-sm font-semibold text-welcome-accent-foreground hover:bg-welcome-accent/90"
                 disabled={busy}
-                onClick={() => run(createWorkFileWithDialog)}
+                onClick={onCreate}
               >
                 <FilePlus2 data-icon="inline-start" />새 반편성 만들기
                 <kbd className="ml-auto shrink-0 font-sans text-xs font-normal opacity-85">{shortcut("N")}</kbd>

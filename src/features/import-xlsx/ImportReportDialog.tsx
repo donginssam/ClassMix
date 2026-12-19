@@ -10,6 +10,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import type { ImportReport } from "@/lib/api";
+import { gradeLabel } from "@/lib/format";
 
 export function ImportReportDialog({ report, onClose }: { report: ImportReport | null; onClose: () => void }) {
   return (
@@ -19,8 +20,14 @@ export function ImportReportDialog({ report, onClose }: { report: ImportReport |
           <DialogHeader>
             <DialogTitle>XLSX 가져오기 완료</DialogTitle>
             <DialogDescription>
-              {report.fileName} · {report.targetGrade} {report.classCount}개 반
+              {report.fileName} · {gradeLabel(report.targetGrade)} {report.classCount}개 반
             </DialogDescription>
+            {report.otherGrades.length > 0 && (
+              <p className="text-sm text-muted-foreground">
+                다른 학년({report.otherGrades.map((g) => `${gradeLabel(g.grade)} ${g.students}명`).join(", ")})은 이
+                파일에 넣지 않았습니다.
+              </p>
+            )}
           </DialogHeader>
 
           <div className="grid grid-cols-3 gap-2 text-center">

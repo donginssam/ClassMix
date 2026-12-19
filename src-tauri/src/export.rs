@@ -2,24 +2,32 @@
 //!
 //! 가져온 원본 XLSX(작업 파일 안 BLOB)를 템플릿으로 열어 `진급반코드`·`진급반번호` 셀 값만 바꾸고,
 //! 행 순서·서식·학번 텍스트 형식·열 너비·시트 이름은 그대로 둔다.
+//! 원본에 다른 진급학년이 함께 있으면 그 행은 뺀다(나이스는 한 학년만 올려도 받는다).
+//! 같은 원본에서 만든 다른 학년 작업 파일을 함께 주면 두 학년을 한 XLSX로 합친다.
 //! 저장한 뒤 같은 파일을 다시 읽어 행 수·학번·반·번호가 맞는지 확인한다(왕복 검증).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Read;
 use std::path::Path;
 
 use rusqlite::Connection;
 use serde::Serialize;
+use umya_spreadsheet::Workbook;
 
 use crate::crypto::Codec;
 use crate::error::{AppError, AppResult};
 use crate::paths::StagedFile;
-use crate::xlsx_import::{MAX_XLSX_BYTES, header_columns, load_workbook, parse_roster_bytes};
+use crate::xlsx_import::{
+    GradeCount, MAX_XLSX_BYTES, RosterRow, count_grades, header_columns, load_workbook,
+    parse_first_sheet, parse_roster_bytes,
+};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportReport {
     pub path: String,
+    /// 파일에 담은 진급학년
+    pub grades: Vec<String>,
     pub rows: usize,
     pub changed_students: usize,
 }
@@ -27,6 +35,7 @@ pub struct ExportReport {
 struct Seat {
     row_index: u32,
     student_no: String,
+    grade: String,
     class: i64,
     number: i64,
     orig_class: i64,
@@ -35,7 +44,7 @@ struct Seat {
 
 fn load_seats(conn: &Connection, codec: Codec) -> AppResult<Vec<Seat>> {
     let mut stmt = conn.prepare(
-        "SELECT row_index, student_no, cur_class, cur_number, orig_class, orig_number, id FROM student ORDER BY row_index",
+        "SELECT row_index, student_no, cur_class, cur_number, orig_class, orig_number, id, next_grade FROM student ORDER BY row_index",
     )?;
     let mut out = Vec::new();
     let mut rows = stmt.query([])?;
@@ -43,6 +52,7 @@ fn load_seats(conn: &Connection, codec: Codec) -> AppResult<Vec<Seat>> {
         out.push(Seat {
             row_index: r.get(0)?,
             student_no: codec.get_text("student.student_no", r.get(6)?, r.get(1)?)?,
+            grade: codec.get_text("student.next_grade", r.get(6)?, r.get(7)?)?,
             class: r.get(2)?,
             number: r.get(3)?,
             orig_class: r.get(4)?,
@@ -123,27 +133,91 @@ fn template(conn: &Connection, codec: Codec) -> AppResult<Vec<u8>> {
     codec.get_blob("source_file.content", id, raw)
 }
 
-pub fn export_xlsx(conn: &Connection, codec: Codec, path: &Path) -> AppResult<ExportReport> {
-    // 배치·결번·원본을 한 읽기 트랜잭션에서 읽어, 다른 연결의 쓰기가 끼어들어도 같은 시점의 자료를 본다.
-    let (seats, bytes) = {
-        let snapshot = conn.unchecked_transaction()?;
-        let seats = load_seats(&snapshot, codec)?;
-        check_blocking(&snapshot, &seats)?;
-        let bytes = template(&snapshot, codec)?;
-        (seats, bytes)
-        // 읽기만 했으므로 되돌리며 닫는다.
-    };
+/// 작업 파일의 원본 XLSX에 든 진급학년과 학생 수
+pub fn source_grades(conn: &Connection, codec: Codec) -> AppResult<Vec<GradeCount>> {
+    Ok(count_grades(&parse_roster_bytes(&template(conn, codec)?)?))
+}
 
+/// 한 작업 파일의 배치. 배치·결번·원본을 한 읽기 트랜잭션에서 읽어, 다른 연결의 쓰기가 끼어들어도
+/// 같은 시점의 자료를 본다.
+fn read_part<T>(
+    conn: &Connection,
+    codec: Codec,
+    more: impl FnOnce(&Connection) -> AppResult<T>,
+) -> AppResult<(Vec<Seat>, T)> {
+    let snapshot = conn.unchecked_transaction()?;
+    let seats = load_seats(&snapshot, codec)?;
+    check_blocking(&snapshot, &seats)?;
+    let more = more(&snapshot)?;
+    Ok((seats, more))
+    // 읽기만 했으므로 되돌리며 닫는다.
+}
+
+fn grades_of(seats: &[Seat]) -> BTreeSet<String> {
+    seats.iter().map(|s| s.grade.clone()).collect()
+}
+
+/// 합칠 작업 파일의 학생을 원본 XLSX 행에 맞춘다(행 번호를 원본 기준으로 바꾼다).
+/// 두 파일이 같은 명단에서 나왔는지는 파일 해시가 아니라 학번·진급학년으로 확인한다(따로 내려받은 파일도 허용).
+fn align_other(current: &[Seat], mut other: Vec<Seat>, rows: &[RosterRow]) -> AppResult<Vec<Seat>> {
+    let grades = grades_of(&other);
+    if let Some(grade) = grades.intersection(&grades_of(current)).next() {
+        return Err(AppError::InvalidInput(format!(
+            "지금 파일과 같은 {grade} 작업 파일입니다. 다른 학년 파일을 골라 주세요."
+        )));
+    }
+    let mut row_of: HashMap<(&str, &str), u32> = HashMap::new();
+    for r in rows.iter().filter(|r| grades.contains(&r.next_grade)) {
+        row_of.insert((&r.student_no, &r.next_grade), r.row_index);
+    }
+    let in_source = rows
+        .iter()
+        .filter(|r| grades.contains(&r.next_grade))
+        .count();
+    let mut aligned = HashSet::new();
+    for s in &mut other {
+        let row = row_of.get(&(s.student_no.as_str(), s.grade.as_str()));
+        s.row_index = match row {
+            Some(row) if aligned.insert(*row) => *row,
+            _ => return Err(different_source()),
+        };
+    }
+    if aligned.len() != in_source {
+        return Err(different_source());
+    }
+    Ok(other)
+}
+
+fn different_source() -> AppError {
+    AppError::InvalidInput(
+        "두 작업 파일의 학생 명단이 서로 맞지 않아 합칠 수 없습니다. 같은 나이스 XLSX에서 만든 작업 파일인지 확인해 주세요."
+            .into(),
+    )
+}
+
+type Part<'a> = (&'a Connection, Codec<'a>);
+
+/// 내보낼 내용을 모두 확인하고 값을 채운 통합 문서를 만든다(아직 저장하지 않음).
+fn prepare(
+    conn: &Connection,
+    codec: Codec,
+    other: Option<Part>,
+) -> AppResult<(Workbook, Vec<Seat>)> {
+    let (mut seats, bytes) = read_part(conn, codec, |snapshot| template(snapshot, codec))?;
     let mut book = load_workbook(&bytes)?;
+    let rows = parse_first_sheet(&book)?;
+    if let Some((conn, codec)) = other {
+        let (other, ()) = read_part(conn, codec, |_| Ok(()))?;
+        let other = align_other(&seats, other, &rows)?;
+        seats.extend(other);
+    }
     let sheet = book
         .sheet_mut(0)
         .map_err(|e| AppError::Xlsx(e.to_string()))?;
     let cols = header_columns(sheet)?;
     let (col_no, col_class, col_number) = (cols["학번"], cols["진급반코드"], cols["진급반번호"]);
-    let (_, max_row) = sheet.highest_column_and_row();
 
     // 1) 학생 행에 값 쓰기(학번이 원본 행과 같은지 확인)
-    let by_row: HashMap<u32, &Seat> = seats.iter().map(|s| (s.row_index, s)).collect();
     for s in &seats {
         let no = sheet.value((col_no, s.row_index)).trim().to_string();
         if no != s.student_no {
@@ -160,33 +234,65 @@ pub fn export_xlsx(conn: &Connection, codec: Codec, path: &Path) -> AppResult<Ex
             .set_value_number(s.number as f64);
     }
 
-    // 2) 가져올 때 모든 행을 학생으로 저장했으므로, 학생과 이어지지 않은 행이 있으면 원본과 작업 파일이 어긋난 것이다.
-    let stray: Vec<u32> = (2..=max_row)
-        .filter(|row| !by_row.contains_key(row))
-        .filter(|row| {
-            cols.values()
-                .any(|col| !sheet.value((*col, *row)).trim().is_empty())
-        })
-        .collect();
+    // 2) 내보내는 학년의 행은 모두 학생으로 저장했으므로, 이어지지 않은 행이 있으면 원본과 작업 파일이 어긋난 것이다.
+    let used: HashSet<u32> = seats.iter().map(|s| s.row_index).collect();
+    let grades = grades_of(&seats);
+    let (stray, excluded): (Vec<&RosterRow>, Vec<&RosterRow>) = rows
+        .iter()
+        .filter(|r| !used.contains(&r.row_index))
+        .partition(|r| grades.contains(&r.next_grade));
     if !stray.is_empty() {
         return Err(AppError::Other(format!(
             "원본 XLSX의 {}행이 작업 파일의 학생과 이어지지 않습니다.",
             stray
                 .iter()
                 .take(5)
-                .map(u32::to_string)
+                .map(|r| r.row_index.to_string())
                 .collect::<Vec<_>>()
                 .join(", ")
         )));
     }
 
-    // 3) 임시 파일에 쓴 뒤 바꿔치기(쓰다가 실패해도 기존 파일이 깨지지 않게)
+    // 3) 다른 학년 행 빼기. 아래에서부터 이어진 행끼리 묶어 지워, 지울 행 번호가 밀리지 않게 한다.
+    let mut excluded: Vec<u32> = excluded.iter().map(|r| r.row_index).collect();
+    excluded.sort_unstable();
+    for run in excluded.chunk_by(|a, b| a + 1 == *b).rev() {
+        sheet.remove_row(run[0], run.len() as u32);
+    }
+    Ok((book, seats))
+}
+
+/// 합칠 작업 파일이 지금 파일과 맞는지 미리 확인하고, 그 파일의 학년과 학생 수를 돌려준다.
+pub fn check_merge(conn: &Connection, codec: Codec, other: Part) -> AppResult<Vec<GradeCount>> {
+    let current = read_part(conn, codec, |_| Ok(()))?.0;
+    let current = grades_of(&current);
+    let (_, seats) = prepare(conn, codec, Some(other))?;
+    Ok(grades_of(&seats)
+        .into_iter()
+        .filter(|g| !current.contains(g))
+        .map(|grade| GradeCount {
+            students: seats.iter().filter(|s| s.grade == grade).count(),
+            grade,
+        })
+        .collect())
+}
+
+/// `other`를 주면 그 작업 파일의 학년까지 한 XLSX에 담는다.
+pub fn export_xlsx(
+    conn: &Connection,
+    codec: Codec,
+    other: Option<Part>,
+    path: &Path,
+) -> AppResult<ExportReport> {
+    let (book, seats) = prepare(conn, codec, other)?;
+
+    // 임시 파일에 쓴 뒤 바꿔치기(쓰다가 실패해도 기존 파일이 깨지지 않게)
     let mut staged = StagedFile::new(path)?;
     umya_spreadsheet::writer::xlsx::write_writer(&book, staged.writer())
         .map_err(|e| AppError::Xlsx(format!("저장하지 못했습니다: {e}")))?;
     drop(book);
 
-    // 4) 왕복 검증
+    // 왕복 검증
     let verify = || -> AppResult<()> {
         let mut output = Vec::new();
         staged
@@ -201,12 +307,17 @@ pub fn export_xlsx(conn: &Connection, codec: Codec, path: &Path) -> AppResult<Ex
                 seats.len()
             )));
         }
-        let expected: HashMap<&str, (i64, i64)> = seats
+        let expected: HashMap<(&str, &str), (i64, i64)> = seats
             .iter()
-            .map(|s| (s.student_no.as_str(), (s.class, s.number)))
+            .map(|s| {
+                (
+                    (s.student_no.as_str(), s.grade.as_str()),
+                    (s.class, s.number),
+                )
+            })
             .collect();
         for r in &rows {
-            match expected.get(r.student_no.as_str()) {
+            match expected.get(&(r.student_no.as_str(), r.next_grade.as_str())) {
                 Some(&(c, n)) if r.next_class == Some(c) && r.next_number == Some(n) => {}
                 Some(_) => {
                     return Err(AppError::Other(format!(
@@ -231,6 +342,7 @@ pub fn export_xlsx(conn: &Connection, codec: Codec, path: &Path) -> AppResult<Ex
 
     Ok(ExportReport {
         path: path.to_string_lossy().to_string(),
+        grades: grades_of(&seats).into_iter().collect(),
         rows: seats.len(),
         changed_students: seats
             .iter()
@@ -244,7 +356,7 @@ mod tests {
     use super::*;
     use crate::changes::{self, ChangeSet, NumberingChange, Seat as S, StudentMove};
     use crate::crypto::PLAIN;
-    use crate::test_support::{fixture, sample_db};
+    use crate::test_support::{fixture, grade_db, sample_db, two_grade_bytes};
     use crate::xlsx_import::parse_roster;
 
     #[test]
@@ -256,7 +368,7 @@ mod tests {
         )
         .unwrap();
         let out = dir.path().join("큰 원본.xlsx");
-        let Err(AppError::InvalidXlsx(message)) = export_xlsx(&conn, PLAIN, &out) else {
+        let Err(AppError::InvalidXlsx(message)) = export_xlsx(&conn, PLAIN, None, &out) else {
             panic!("저장된 원본이 너무 크면 거부해야 합니다.");
         };
         assert!(message.contains("지원 크기"));
@@ -268,7 +380,7 @@ mod tests {
         let (dir, conn) = sample_db();
         let out = dir.path().join("한글 폴더/업로드.xlsx");
         std::fs::create_dir_all(out.parent().unwrap()).unwrap();
-        let rep = export_xlsx(&conn, PLAIN, &out).unwrap();
+        let rep = export_xlsx(&conn, PLAIN, None, &out).unwrap();
         assert_eq!((rep.rows, rep.changed_students), (240, 0));
 
         let orig: Vec<_> = parse_roster(&fixture())
@@ -357,7 +469,7 @@ mod tests {
         };
         changes::apply_change(&mut conn, PLAIN, &cs).unwrap();
         let out = dir.path().join("o.xlsx");
-        let rep = export_xlsx(&conn, PLAIN, &out).unwrap();
+        let rep = export_xlsx(&conn, PLAIN, None, &out).unwrap();
         assert_eq!(rep.changed_students, 1);
         let row = parse_roster(&out)
             .unwrap()
@@ -383,7 +495,7 @@ mod tests {
         conn.execute("DELETE FROM student WHERE row_index = 3", [])
             .unwrap();
         let out = dir.path().join("o.xlsx");
-        let err = export_xlsx(&conn, PLAIN, &out).unwrap_err();
+        let err = export_xlsx(&conn, PLAIN, None, &out).unwrap_err();
         assert!(
             err.to_string()
                 .contains("3행이 작업 파일의 학생과 이어지지 않습니다")
@@ -399,8 +511,118 @@ mod tests {
             [],
         )
         .unwrap();
-        let err = export_xlsx(&conn, PLAIN, &dir.path().join("x.xlsx")).unwrap_err();
+        let err = export_xlsx(&conn, PLAIN, None, &dir.path().join("x.xlsx")).unwrap_err();
         assert!(err.to_string().contains("두 명 이상"));
         assert!(!dir.path().join("x.xlsx").exists());
+    }
+
+    type Row = (String, String, String, Option<i64>, Option<i64>);
+    fn rows_of(rows: Vec<RosterRow>) -> Vec<Row> {
+        rows.into_iter()
+            .map(|r| {
+                (
+                    r.student_no,
+                    r.name,
+                    r.next_grade,
+                    r.next_class,
+                    r.next_number,
+                )
+            })
+            .collect()
+    }
+
+    /// 작업 파일의 첫 학생을 1반 99번으로 옮긴다.
+    fn move_first(conn: &Connection) {
+        conn.execute(
+            "UPDATE student SET cur_class = 1, cur_number = 99 WHERE id = 1",
+            [],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn exports_only_the_grade_of_the_work_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = rows_of(parse_roster_bytes(&two_grade_bytes()).unwrap());
+        for grade in ["2학년", "3학년"] {
+            let conn = grade_db(dir.path(), &format!("{grade}.mix"), grade);
+            let counts: Vec<_> = source_grades(&conn, PLAIN)
+                .unwrap()
+                .into_iter()
+                .map(|g| (g.grade, g.students))
+                .collect();
+            assert_eq!(counts, [("2학년".into(), 120), ("3학년".into(), 120)]);
+            let out = dir.path().join(format!("{grade}.xlsx"));
+            let rep = export_xlsx(&conn, PLAIN, None, &out).unwrap();
+            assert_eq!((rep.grades, rep.rows), (vec![grade.to_string()], 120));
+            let expected: Vec<_> = source.iter().filter(|r| r.2 == grade).cloned().collect();
+            assert_eq!(rows_of(parse_roster(&out).unwrap()), expected);
+            // 뺀 행이 빈 줄로 남지 않는다.
+            let book = umya_spreadsheet::reader::xlsx::read(&out).unwrap();
+            assert_eq!(book.sheet(0).unwrap().highest_column_and_row().1, 121);
+        }
+    }
+
+    #[test]
+    fn merges_two_grades_into_one_file_in_source_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let second = grade_db(dir.path(), "2.mix", "2학년");
+        let mut third = grade_db(dir.path(), "3.mix", "3학년");
+        move_first(&second);
+        move_first(&third);
+        // 합칠 파일에 암호가 걸려 있어도 합칠 수 있다.
+        let (salt, cipher) = crate::crypto::prepare_new_key("교무실-비밀번호").unwrap();
+        crate::crypto::enable(&mut third, &salt, &cipher).unwrap();
+        let locked = Codec(Some(&cipher));
+
+        let found = check_merge(&second, PLAIN, (&third, locked)).unwrap();
+        assert_eq!((found[0].grade.as_str(), found[0].students), ("3학년", 120));
+
+        let mut expected = rows_of(parse_roster_bytes(&two_grade_bytes()).unwrap());
+        for grade in ["2학년", "3학년"] {
+            let row = expected.iter_mut().find(|r| r.2 == grade).unwrap();
+            (row.3, row.4) = (Some(1), Some(99));
+        }
+        // 어느 파일을 열어 두고 합쳐도 결과가 같다.
+        for (name, current, other) in [
+            ("a.xlsx", (&second, PLAIN), (&third, locked)),
+            ("b.xlsx", (&third, locked), (&second, PLAIN)),
+        ] {
+            let out = dir.path().join(name);
+            let rep = export_xlsx(current.0, current.1, Some(other), &out).unwrap();
+            assert_eq!((rep.rows, rep.changed_students), (240, 2));
+            assert_eq!(rep.grades, ["2학년", "3학년"]);
+            assert_eq!(rows_of(parse_roster(&out).unwrap()), expected);
+        }
+    }
+
+    #[test]
+    fn refuses_to_merge_unrelated_or_invalid_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let second = grade_db(dir.path(), "2.mix", "2학년");
+        let same = grade_db(dir.path(), "2b.mix", "2학년");
+        let third = grade_db(dir.path(), "3.mix", "3학년");
+        let out = dir.path().join("o.xlsx");
+        let error = |current: &Connection, other: &Connection| {
+            let e = export_xlsx(current, PLAIN, Some((other, PLAIN)), &out).unwrap_err();
+            assert!(check_merge(current, PLAIN, (other, PLAIN)).is_err());
+            assert!(!out.exists());
+            e.to_string()
+        };
+        assert!(error(&second, &same).contains("같은 2학년"));
+        // 한 학년만 든 다른 원본에서 만든 파일
+        let (_sample_dir, sample) = sample_db();
+        assert!(error(&sample, &third).contains("명단이 서로 맞지 않아"));
+        // 합칠 파일의 번호 중복도 막는다.
+        third
+            .execute("UPDATE student SET cur_class = 1, cur_number = 1", [])
+            .unwrap();
+        assert!(error(&second, &third).contains("두 명 이상"));
+        // 합칠 파일에 학생이 모자라면 조용히 빼지 않는다.
+        let short = grade_db(dir.path(), "3b.mix", "3학년");
+        short
+            .execute("DELETE FROM student WHERE id = 5", [])
+            .unwrap();
+        assert!(error(&second, &short).contains("명단이 서로 맞지 않아"));
     }
 }

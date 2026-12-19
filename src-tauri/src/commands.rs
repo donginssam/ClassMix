@@ -20,7 +20,7 @@ use crate::paths::{
 };
 use crate::roster::{self, PdfApplyReport, PdfLink, PdfRowInput};
 use crate::settings::{self, RecentFile};
-use crate::xlsx_import::{self, ImportReport};
+use crate::xlsx_import::{self, GradeCount, GradeOption, ImportReport};
 
 static NEXT_ROSTER_GENERATION: AtomicU64 = AtomicU64::new(1);
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
@@ -272,20 +272,70 @@ pub enum CreateResult {
     Saved { path: String, warning: String },
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatedFile {
+    #[serde(flatten)]
+    pub result: CreateResult,
+    pub report: ImportReport,
+}
+
+/// 화면에서 확인한 XLSX와 고른 진급학년
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct XlsxSource {
+    path: String,
+    sha256: String,
+    grade: String,
+}
+
+/// 고른 진급학년의 학생이 들어 있는 작업 파일을 만든다. XLSX를 모두 확인한 뒤에 파일을 만들고,
+/// 임시 파일에 가져오기까지 마친 다음 바꿔 넣으므로 학생이 없는 파일은 남지 않는다.
 #[tauri::command]
 pub async fn create_work_file(
     app: AppHandle,
     state: State<'_, AppState>,
     path: String,
-) -> AppResult<CreateResult> {
+    source: XlsxSource,
+) -> AppResult<CreatedFile> {
     let path = ensure_extension(&path, FILE_EXTENSION);
     let title = path
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "반편성".into());
-    let info = create_workspace(&state, &path, &title)?;
+    let created = create_from_xlsx(&state, &path, &title, &source)?;
     remember(&app, &path);
-    Ok(info)
+    Ok(created)
+}
+
+fn create_from_xlsx(
+    state: &AppState,
+    path: &Path,
+    title: &str,
+    source: &XlsxSource,
+) -> AppResult<CreatedFile> {
+    let src = Path::new(&source.path);
+    let file_name = file_name(src);
+    let bytes = xlsx_import::read_xlsx_file(src)?;
+    if db::sha256_hex(&bytes) != source.sha256 {
+        return Err(AppError::InvalidInput(
+            "확인한 뒤 XLSX가 바뀌었습니다. XLSX를 다시 선택해 주세요.".into(),
+        ));
+    }
+    let rows = xlsx_import::parse_roster_bytes(&bytes)?;
+    let plan = xlsx_import::plan_import(&file_name, &source.grade, rows)?;
+    let result = create_workspace_with(
+        state,
+        path,
+        title,
+        |conn| xlsx_import::apply_import(conn, crypto::PLAIN, &file_name, &bytes, &plan),
+        StagedFile::publish,
+        open_created,
+    )?;
+    Ok(CreatedFile {
+        result,
+        report: plan.report,
+    })
 }
 
 fn open_created(path: &Path) -> AppResult<(WorkspaceInfo, WorkFile)> {
@@ -294,14 +344,11 @@ fn open_created(path: &Path) -> AppResult<(WorkspaceInfo, WorkFile)> {
     Ok((workspace_info(&wf)?, wf))
 }
 
-fn create_workspace(state: &AppState, path: &Path, title: &str) -> AppResult<CreateResult> {
-    create_workspace_with(state, path, title, StagedFile::publish, open_created)
-}
-
 fn create_workspace_with(
     state: &AppState,
     path: &Path,
     title: &str,
+    fill: impl FnOnce(&mut Connection) -> AppResult<()>,
     publish: impl FnOnce(StagedFile) -> AppResult<()>,
     open: impl Fn(&Path) -> AppResult<(WorkspaceInfo, WorkFile)>,
 ) -> AppResult<CreateResult> {
@@ -310,9 +357,11 @@ fn create_workspace_with(
         Some(wf) => is_same_file(&wf.path, path)?,
         None => false,
     };
-    // 원본을 닫기 전에 새 DB를 실제로 열어 보고, 교체 전 임시 경로의 연결을 닫는다.
+    // 원본을 닫기 전에 새 DB를 실제로 열어 학생을 넣고, 교체 전 임시 경로의 연결을 닫는다.
     let staged = db::stage_new(path, title)?;
-    drop(open(staged.path())?);
+    let (_, mut new) = open(staged.path())?;
+    fill(&mut new.conn)?;
+    drop(new);
     // Windows에서는 열린 파일을 교체할 수 없다.
     let previous = if replaces_current {
         guard
@@ -490,32 +539,23 @@ pub async fn remove_recent_file(app: AppHandle, path: String) -> AppResult<()> {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ImportXlsxResult {
-    pub report: ImportReport,
-    pub workspace: WorkspaceInfo,
+pub struct XlsxPreview {
+    pub sha256: String,
+    pub grades: Vec<GradeOption>,
 }
 
+/// 작업 파일을 만들기 전에 XLSX에 든 진급학년을 알려 준다. 아무것도 저장하지 않는다.
 #[tauri::command]
-pub async fn import_xlsx(
-    state: State<'_, AppState>,
-    session_id: u64,
-    path: String,
-) -> AppResult<ImportXlsxResult> {
-    import_xlsx_into(&state, session_id, Path::new(&path))
+pub async fn preview_xlsx(path: String) -> AppResult<XlsxPreview> {
+    preview_xlsx_file(Path::new(&path))
 }
 
-fn import_xlsx_into(state: &AppState, session_id: u64, src: &Path) -> AppResult<ImportXlsxResult> {
-    let file_name = file_name(src);
-    let bytes = xlsx_import::read_xlsx_file(src)?;
-    let plan = xlsx_import::plan_import(&file_name, xlsx_import::parse_roster_bytes(&bytes)?)?;
-    state.with_writable_file(|wf| {
-        ensure_session(wf, session_id, "XLSX를 다시 선택해 주세요.")?;
-        xlsx_import::apply_import(&mut wf.conn, codec!(wf), &file_name, &bytes, &plan)?;
-        wf.invalidate_roster();
-        Ok(ImportXlsxResult {
-            report: plan.report,
-            workspace: workspace_info(wf)?,
-        })
+fn preview_xlsx_file(path: &Path) -> AppResult<XlsxPreview> {
+    let bytes = xlsx_import::read_xlsx_file(path)?;
+    let rows = xlsx_import::parse_roster_bytes(&bytes)?;
+    Ok(XlsxPreview {
+        sha256: db::sha256_hex(&bytes),
+        grades: xlsx_import::preview_grades(&file_name(path), &rows)?,
     })
 }
 
@@ -700,12 +740,79 @@ pub async fn resolve_twin_candidates(
     })
 }
 
-#[tauri::command]
-pub async fn export_xlsx(state: State<'_, AppState>, path: String) -> AppResult<ExportReport> {
-    let target = ensure_extension(&path, "xlsx");
+/// 함께 내보낼 다른 학년 작업 파일
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeFile {
+    path: String,
+    password: Option<String>,
+}
+
+/// 합칠 작업 파일을 연다. 지금 파일을 바꾸지 않고, 암호가 걸려 있으면 비밀번호가 필요하다(없으면 `Locked`).
+fn open_merge_file(
+    state: &AppState,
+    session_id: u64,
+    file: &MergeFile,
+) -> AppResult<(Connection, Option<Cipher>)> {
+    let path = Path::new(&file.path);
     state.with_file(|wf| {
+        ensure_session(wf, session_id, "내보내기를 다시 시도해 주세요.")?;
+        wf.ensure_not_current(
+            path,
+            "지금 열려 있는 작업 파일입니다. 다른 학년 파일을 골라 주세요.",
+        )
+    })?;
+    let (conn, _) = db::open_existing(path)?;
+    let cipher = match (crypto::header(&conn)?, file.password.as_deref()) {
+        (None, _) => None,
+        (Some(_), None) => return Err(AppError::Locked),
+        (Some(header), Some(password)) => Some(crypto::unlock(&header, password)?),
+    };
+    Ok((conn, cipher))
+}
+
+/// 열린 작업 파일의 원본 XLSX에 든 진급학년과 학생 수
+#[tauri::command]
+pub async fn source_grades(state: State<'_, AppState>) -> AppResult<Vec<GradeCount>> {
+    state.with_file(|wf| export::source_grades(&wf.conn, codec!(wf)))
+}
+
+/// 고른 작업 파일을 지금 파일과 합칠 수 있는지 확인한다. 아무것도 저장하지 않는다.
+#[tauri::command]
+pub async fn check_merge_file(
+    state: State<'_, AppState>,
+    session_id: u64,
+    file: MergeFile,
+) -> AppResult<Vec<GradeCount>> {
+    check_merge(&state, session_id, &file)
+}
+
+fn check_merge(state: &AppState, session_id: u64, file: &MergeFile) -> AppResult<Vec<GradeCount>> {
+    let (conn, cipher) = open_merge_file(state, session_id, file)?;
+    state.with_file(|wf| {
+        ensure_session(wf, session_id, "내보내기를 다시 시도해 주세요.")?;
+        export::check_merge(&wf.conn, codec!(wf), (&conn, Codec(cipher.as_ref())))
+    })
+}
+
+#[tauri::command]
+pub async fn export_xlsx(
+    state: State<'_, AppState>,
+    session_id: u64,
+    path: String,
+    merge: Option<MergeFile>,
+) -> AppResult<ExportReport> {
+    let target = ensure_extension(&path, "xlsx");
+    let other = merge
+        .map(|file| open_merge_file(&state, session_id, &file))
+        .transpose()?;
+    state.with_file(|wf| {
+        ensure_session(wf, session_id, "내보내기를 다시 시도해 주세요.")?;
         wf.ensure_not_current(&target, "작업 파일 자리에 저장할 수 없습니다.")?;
-        export::export_xlsx(&wf.conn, codec!(wf), &target)
+        let other = other
+            .as_ref()
+            .map(|(conn, cipher)| (conn, Codec(cipher.as_ref())));
+        export::export_xlsx(&wf.conn, codec!(wf), other, &target)
     })
 }
 
@@ -962,6 +1069,18 @@ mod tests {
         (dir, path, state)
     }
 
+    /// 학생 없이 파일 교체 절차만 확인한다.
+    fn create_workspace(state: &AppState, path: &Path, title: &str) -> AppResult<CreateResult> {
+        create_workspace_with(
+            state,
+            path,
+            title,
+            |_| Ok(()),
+            StagedFile::publish,
+            open_created,
+        )
+    }
+
     const TEST_PASSWORD: &str = "교무실-비밀번호-2026";
 
     fn unlocked_state() -> (tempfile::TempDir, PathBuf, AppState) {
@@ -1025,6 +1144,7 @@ mod tests {
             &state,
             &path,
             "새",
+            |_| Ok(()),
             |_| Err(AppError::Other("교체 실패".into())),
             open_created,
         );
@@ -1042,12 +1162,19 @@ mod tests {
         let (_dir, path, state) = unlocked_state();
         let before = open_file_summary(&state);
         let original = std::fs::read(&path).unwrap();
-        let result = create_workspace_with(&state, &path, "새", StagedFile::publish, |temp| {
-            assert_ne!(temp, path);
-            let (_, wf) = open_created(temp)?;
-            wf.conn.execute("DELETE FROM meta", [])?;
-            Ok((workspace_info(&wf)?, wf))
-        });
+        let result = create_workspace_with(
+            &state,
+            &path,
+            "새",
+            |_| Ok(()),
+            StagedFile::publish,
+            |temp| {
+                assert_ne!(temp, path);
+                let (_, wf) = open_created(temp)?;
+                wf.conn.execute("DELETE FROM meta", [])?;
+                Ok((workspace_info(&wf)?, wf))
+            },
+        );
         assert!(matches!(result, Err(AppError::Db(_))));
         assert_eq!(open_file_summary(&state), before);
         assert_eq!(std::fs::read(&path).unwrap(), original);
@@ -1058,12 +1185,19 @@ mod tests {
         let (dir, path, state) = unlocked_state();
         let before = open_file_summary(&state);
         for target in [dir.path().join("다른.mix"), path.clone()] {
-            let result = create_workspace_with(&state, &target, "새", StagedFile::publish, |p| {
-                if p == target {
-                    return Err(AppError::Other("재열기 실패".into()));
-                }
-                open_created(p)
-            })
+            let result = create_workspace_with(
+                &state,
+                &target,
+                "새",
+                |_| Ok(()),
+                StagedFile::publish,
+                |p| {
+                    if p == target {
+                        return Err(AppError::Other("재열기 실패".into()));
+                    }
+                    open_created(p)
+                },
+            )
             .unwrap();
             assert!(
                 matches!(result, CreateResult::Saved { path, warning } if Path::new(&path) == target && warning.contains("재열기 실패"))
@@ -1159,35 +1293,91 @@ mod tests {
     }
 
     #[test]
-    fn xlsx_import_only_writes_to_the_session_that_started_it() {
+    fn creates_a_work_file_for_the_chosen_grade() {
         let dir = tempfile::tempdir().unwrap();
-        let open_empty = |name| {
-            let path = dir.path().join(name);
-            let conn = db::create_new(&path, "t").unwrap();
-            WorkFile::new(path, conn, false).unwrap()
+        let xlsx = dir.path().join("두 학년.xlsx");
+        std::fs::write(&xlsx, crate::test_support::two_grade_bytes()).unwrap();
+        let preview = preview_xlsx_file(&xlsx).unwrap();
+        assert_eq!(preview.grades.len(), 2);
+        let source = |grade: &str, sha256: &str| XlsxSource {
+            path: xlsx.to_string_lossy().into_owned(),
+            sha256: sha256.into(),
+            grade: grade.into(),
         };
-        let first = open_empty("first.mix");
-        let first_session = first.session_id;
+        let state = AppState::default();
+        let path = dir.path().join("3학년.mix");
+
+        // 확인한 뒤 바뀐 XLSX나 없는 학년이면 파일을 만들지 않는다.
+        for bad in [
+            source("3학년", "다른 해시"),
+            source("1학년", &preview.sha256),
+        ] {
+            assert!(create_from_xlsx(&state, &path, "3학년", &bad).is_err());
+            assert!(!path.exists() && state.lock_file().unwrap().is_none());
+        }
+
+        let created =
+            create_from_xlsx(&state, &path, "3학년", &source("3학년", &preview.sha256)).unwrap();
+        assert_eq!(created.report.imported, 120);
+        // 화면이 기대하는 모양: status·workspace·report가 한 단계에 있다.
+        let json = serde_json::to_value(&created).unwrap();
+        assert_eq!(json["status"], "opened");
+        assert_eq!(json["workspace"]["targetGrade"], "3학년");
+        assert_eq!(json["report"]["otherGrades"][0]["grade"], "2학년");
+        let (opened, _, locked, students) = open_file_summary(&state);
+        assert_eq!((opened, locked, students), (path, false, 120));
+    }
+
+    #[test]
+    fn failed_import_leaves_no_file_and_keeps_the_open_one() {
+        let (dir, _, state) = unlocked_state();
+        let before = open_file_summary(&state);
+        let target = dir.path().join("새.mix");
+        let result = create_workspace_with(
+            &state,
+            &target,
+            "새",
+            |_| Err(AppError::Other("가져오기 실패".into())),
+            StagedFile::publish,
+            open_created,
+        );
+        assert!(result.is_err() && !target.exists());
+        assert_eq!(open_file_summary(&state), before);
+    }
+
+    #[test]
+    fn merge_file_asks_for_its_password_and_rejects_the_open_file() {
+        use crate::test_support::grade_db;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("2.mix");
+        let wf = WorkFile::new(path.clone(), grade_db(dir.path(), "2.mix", "2학년"), false);
+        let wf = wf.unwrap();
+        let session = wf.session_id;
         let state = AppState {
-            file: Mutex::new(Some(first)),
+            file: Mutex::new(Some(wf)),
             ..AppState::default()
         };
-        let second = open_empty("second.mix");
-        let second_session = second.session_id;
-        *state.lock_file().unwrap() = Some(second);
-        let source = crate::test_support::fixture();
+        let mut third = grade_db(dir.path(), "3.mix", "3학년");
+        let (salt, cipher) = crypto::prepare_new_key(TEST_PASSWORD).unwrap();
+        crypto::enable(&mut third, &salt, &cipher).unwrap();
+        drop(third);
 
+        let third = dir.path().join("3.mix");
+        let check = |path: &Path, password: Option<&str>| {
+            let file = MergeFile {
+                path: path.to_string_lossy().into_owned(),
+                password: password.map(str::to_string),
+            };
+            check_merge(&state, session, &file)
+        };
+        assert!(matches!(check(&third, None), Err(AppError::Locked)));
         assert!(matches!(
-            import_xlsx_into(&state, first_session, &source),
-            Err(AppError::InvalidInput(_))
+            check(&third, Some("틀린 비밀번호")),
+            Err(AppError::WrongPassword)
         ));
-        let snapshot = workspace_snapshot(&state, false, None).unwrap().unwrap();
-        assert_eq!(snapshot.workspace.student_count, 0);
-        assert!(snapshot.workspace.xlsx_file_name.is_none());
-
-        let report = import_xlsx_into(&state, second_session, &source).unwrap();
-        assert_eq!(report.workspace.session_id, second_session);
-        assert_eq!(report.report.imported, 240);
+        let found = check(&third, Some(TEST_PASSWORD)).unwrap();
+        assert_eq!((found[0].grade.as_str(), found[0].students), ("3학년", 120));
+        assert!(matches!(check(&path, None), Err(AppError::InvalidInput(_))));
     }
 
     #[test]

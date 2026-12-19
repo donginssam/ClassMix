@@ -7,10 +7,11 @@ import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ErrorBoundary } from "@/app/ErrorBoundary";
 import { BoardScreen } from "@/features/board/BoardScreen";
-import { ImportXlsxScreen } from "@/features/import-xlsx/ImportXlsxScreen";
+import { CreateScreen } from "@/features/import-xlsx/CreateScreen";
 import { StartScreen } from "@/features/workspace/StartScreen";
 import { UnlockScreen } from "@/features/security/UnlockScreen";
 import { errorMessage } from "@/lib/api";
+import { closeWorkFile } from "@/lib/fileActions";
 import { useOpenRequests } from "@/lib/useOpenRequests";
 import { cn } from "@/lib/utils";
 import { useWorkspace } from "@/store/workspace";
@@ -19,6 +20,9 @@ export default function App() {
   const workspace = useWorkspace((s) => s.workspace);
   const refresh = useWorkspace((s) => s.refresh);
   const [ready, setReady] = useState(false);
+  const [creating, setCreating] = useState(false);
+  // 파일이 열리면 만들기 화면을 끝낸다. 그 파일을 닫았을 때 시작 화면으로 돌아간다.
+  if (workspace && creating) setCreating(false);
   const { theme } = useTheme();
 
   useEffect(() => {
@@ -53,9 +57,14 @@ export default function App() {
 
   let screen = null;
   if (ready) {
-    if (!workspace) screen = <StartScreen />;
+    if (!workspace)
+      screen = creating ? (
+        <CreateScreen onClose={() => setCreating(false)} />
+      ) : (
+        <StartScreen onCreate={() => setCreating(true)} />
+      );
     else if (workspace.locked) screen = <UnlockScreen />;
-    else if (workspace.studentCount === 0) screen = <ImportXlsxScreen key={workspace.sessionId} />;
+    else if (workspace.studentCount === 0) screen = <CreateScreen key={workspace.sessionId} onClose={closeWorkFile} />;
     else screen = <BoardScreen />;
   }
 

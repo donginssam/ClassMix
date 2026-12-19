@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { matchPdfRows, type MatchStudent } from "./matching";
+import { matchPdfRows, rowsOfGrade, type MatchStudent } from "./matching";
 import type { PdfRow } from "./pdfTable";
 
 const row = (p: Partial<PdfRow>): PdfRow => ({
@@ -29,6 +29,24 @@ const student = (p: Partial<MatchStudent>): MatchStudent => ({
   origClass: 1,
   origNumber: 1,
   ...p,
+});
+
+describe("rowsOfGrade", () => {
+  it("keeps only the rows of the work file's grade", () => {
+    const rows = [row({ grade: "2학년" }), row({ grade: "3 학년" }), row({ grade: "3학년" })];
+    expect(rowsOfGrade(rows, "3학년")).toEqual({ rows: rows.slice(1), excluded: 1 });
+    expect(rowsOfGrade(rows, "1학년")).toEqual({ rows: [], excluded: 3 });
+    // 학년을 알 수 없으면 거르지 않는다.
+    expect(rowsOfGrade(rows, null)).toEqual({ rows, excluded: 0 });
+    expect(rowsOfGrade(rows, "")).toEqual({ rows, excluded: 0 });
+  });
+
+  it("prevents linking a namesake of another grade", () => {
+    const students = [student({ origNumber: 5, prevNumber: 9 })];
+    const rows = [row({ grade: "3학년", number: 7, prevNumber: 7 })];
+    expect(matchPdfRows(rows, students).matches).toHaveLength(1);
+    expect(matchPdfRows(rowsOfGrade(rows, "2학년").rows, students).matches).toEqual([]);
+  });
 });
 
 describe("matchPdfRows", () => {

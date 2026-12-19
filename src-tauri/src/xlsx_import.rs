@@ -1,9 +1,10 @@
 //! 나이스 진급반편성 XLSX 가져오기.
 //!
 //! 1. `parse_roster`: 첫 시트를 헤더 이름으로 읽어 행 목록을 만든다(순수 함수).
-//! 2. `plan_import`: 행을 검증해 저장할 학생·경고를 정한다(순수 함수).
-//!    현행 나이스 진급반편성 파일에는 전입·전출 행이 없으므로 모든 행이 대상이다.
-//! 3. `apply_import`: 한 트랜잭션으로 DB에 저장한다(원본 BLOB, 학생, 반 상태, 가져온 결번, 동명이인 규칙).
+//! 2. `preview_grades`: 파일에 든 진급학년을 알려 준다. 나이스 파일에는 2·3학년이 함께 들어 있다.
+//! 3. `plan_import`: 고른 진급학년의 행만 검증해 저장할 학생·경고를 정한다(순수 함수).
+//!    현행 나이스 진급반편성 파일에는 전입·전출 행이 없으므로 그 학년의 모든 행이 대상이다.
+//! 4. `apply_import`: 한 트랜잭션으로 DB에 저장한다(원본 BLOB, 학생, 반 상태, 가져온 결번, 동명이인 규칙).
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Cursor, Read};
@@ -264,7 +265,7 @@ fn macro_error() -> AppError {
     )
 }
 
-fn parse_first_sheet(book: &Workbook) -> AppResult<Vec<RosterRow>> {
+pub fn parse_first_sheet(book: &Workbook) -> AppResult<Vec<RosterRow>> {
     let sheet = book.sheet(0).map_err(|e| AppError::Xlsx(e.to_string()))?;
     let (_, max_row) = sheet.highest_column_and_row();
     let col_of = header_columns(sheet)?;
@@ -318,6 +319,61 @@ pub struct ClassSummary {
     pub gaps: Vec<i64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GradeCount {
+    /// XLSX `진급학년` 값 그대로(비어 있을 수 있음)
+    pub grade: String,
+    pub students: usize,
+}
+
+/// 진급학년별 학생 수(학년 순)
+pub fn count_grades(rows: &[RosterRow]) -> Vec<GradeCount> {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for r in rows {
+        *counts.entry(r.next_grade.as_str()).or_default() += 1;
+    }
+    counts
+        .into_iter()
+        .map(|(grade, students)| GradeCount {
+            grade: grade.to_string(),
+            students,
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GradeOption {
+    pub grade: String,
+    pub students: usize,
+    pub class_count: i64,
+    /// 이 학년을 가져올 수 없는 이유. 다른 학년은 가져올 수 있다.
+    pub error: Option<String>,
+}
+
+/// 작업 파일을 만들기 전에 어느 진급학년을 고를 수 있는지 확인한다.
+pub fn preview_grades(file_name: &str, rows: &[RosterRow]) -> AppResult<Vec<GradeOption>> {
+    if rows.is_empty() {
+        return Err(AppError::InvalidXlsx("가져올 학생이 없습니다.".into()));
+    }
+    Ok(count_grades(rows)
+        .into_iter()
+        .map(|GradeCount { grade, students }| {
+            let (class_count, error) = match plan_import(file_name, &grade, rows.to_vec()) {
+                Ok(plan) => (plan.report.class_count, None),
+                Err(e) => (0, Some(e.to_string())),
+            };
+            GradeOption {
+                grade,
+                students,
+                class_count,
+                error,
+            }
+        })
+        .collect())
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportReport {
@@ -326,6 +382,8 @@ pub struct ImportReport {
     pub imported: usize,
     pub warnings: Vec<String>,
     pub target_grade: String,
+    /// 같은 XLSX에 있지만 이 작업 파일에는 넣지 않은 진급학년
+    pub other_grades: Vec<GradeCount>,
     pub class_count: i64,
     pub classes: Vec<ClassSummary>,
     /// 자동으로 분리 규칙을 만든 동명이인 그룹(성명 목록)
@@ -354,10 +412,13 @@ fn list_rows(rows: &[&RosterRow]) -> String {
     format!("{}{}", shown.join(", "), more)
 }
 
-/// 행 목록을 검증해 저장할 학생과 보고서를 만든다.
-pub fn plan_import(file_name: &str, rows: Vec<RosterRow>) -> AppResult<ImportPlan> {
+/// 진급학년이 `grade`인 행만 검증해 저장할 학생과 보고서를 만든다. 반·번호는 학년마다 따로 매겨지므로
+/// 다른 학년 행은 중복 검사에도 넣지 않는다.
+pub fn plan_import(file_name: &str, grade: &str, rows: Vec<RosterRow>) -> AppResult<ImportPlan> {
     let total_rows = rows.len();
-    let students = rows;
+    let (students, others): (Vec<_>, Vec<_>) =
+        rows.into_iter().partition(|r| r.next_grade == grade);
+    let other_grades = count_grades(&others);
 
     if students.is_empty() {
         return Err(AppError::InvalidXlsx("가져올 학생이 없습니다.".into()));
@@ -477,22 +538,6 @@ pub fn plan_import(file_name: &str, rows: Vec<RosterRow>) -> AppResult<ImportPla
             ));
         }
     }
-    let mut grade_count: BTreeMap<&str, usize> = BTreeMap::new();
-    for r in &students {
-        *grade_count.entry(r.next_grade.as_str()).or_default() += 1;
-    }
-    let target_grade = grade_count
-        .iter()
-        .max_by_key(|(_, n)| **n)
-        .map(|(g, _)| g.to_string())
-        .unwrap_or_default();
-    if grade_count.len() > 1 {
-        warnings.push(format!(
-            "진급학년 값이 여러 가지입니다: {}",
-            grade_count.keys().copied().collect::<Vec<_>>().join(", ")
-        ));
-    }
-
     // 반별 요약과 결번
     let class_count = students
         .iter()
@@ -547,7 +592,8 @@ pub fn plan_import(file_name: &str, rows: Vec<RosterRow>) -> AppResult<ImportPla
         total_rows,
         imported: students.len(),
         warnings,
-        target_grade,
+        target_grade: grade.to_string(),
+        other_grades,
         class_count,
         classes,
         same_name_groups,
@@ -693,7 +739,7 @@ mod tests {
 
     #[test]
     fn plans_sample_import() {
-        let plan = plan_import("sample.xlsx", parse_roster(&fixture()).unwrap()).unwrap();
+        let plan = plan_import("sample.xlsx", "2학년", parse_roster(&fixture()).unwrap()).unwrap();
         let r = &plan.report;
         assert_eq!((r.total_rows, r.imported), (240, 240));
         assert_eq!(r.class_count, 8);
@@ -711,10 +757,10 @@ mod tests {
         let rows = parse_roster(&fixture()).unwrap();
         let mut above_class = rows.clone();
         above_class[0].next_class = Some(MAX_CLASS_COUNT + 1);
-        assert!(plan_import("sample.xlsx", above_class).is_err());
+        assert!(plan_import("sample.xlsx", "2학년", above_class).is_err());
         let mut above_number = rows;
         above_number[0].next_number = Some(MAX_IMPORTED_NUMBER + 1);
-        assert!(plan_import("sample.xlsx", above_number).is_err());
+        assert!(plan_import("sample.xlsx", "2학년", above_number).is_err());
     }
 
     fn zip_with(name: &str, content: &[u8]) -> Vec<u8> {
@@ -818,7 +864,7 @@ mod tests {
         rows[3].name = format!("{} ", rows[3].name);
         let norm3 = collapse_spaces(&rows[3].name);
 
-        let plan = plan_import("x.xlsx", rows).unwrap();
+        let plan = plan_import("x.xlsx", "2학년", rows).unwrap();
         let r = &plan.report;
         assert_eq!(r.imported, 238);
         assert_eq!(
@@ -854,11 +900,60 @@ mod tests {
         assert_eq!(norm, norm3);
     }
 
+    /// 실제 나이스 파일처럼 2·3학년이 함께 있으면 고른 학년만 가져온다.
+    #[test]
+    fn splits_a_file_with_two_grades() {
+        let rows = parse_roster_bytes(&crate::test_support::two_grade_bytes()).unwrap();
+        let grades = preview_grades("두 학년.xlsx", &rows).unwrap();
+        let summary: Vec<_> = grades
+            .iter()
+            .map(|g| (g.grade.as_str(), g.students, g.class_count, &g.error))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![("2학년", 120, 8, &None), ("3학년", 120, 8, &None)]
+        );
+
+        let plan = plan_import("두 학년.xlsx", "3학년", rows.clone()).unwrap();
+        assert!(plan.students.iter().all(|r| r.next_grade == "3학년"));
+        assert_eq!(plan.report.target_grade, "3학년");
+        assert_eq!((plan.report.total_rows, plan.report.imported), (240, 120));
+        assert_eq!(
+            plan.report.other_grades,
+            vec![GradeCount {
+                grade: "2학년".into(),
+                students: 120
+            }]
+        );
+
+        // 한 학년이 미편성이어도 다른 학년은 가져올 수 있다.
+        let mut partial = rows;
+        for r in partial.iter_mut().filter(|r| r.next_grade == "3학년") {
+            r.next_class = None;
+        }
+        let grades = preview_grades("x.xlsx", &partial).unwrap();
+        assert!(grades[0].error.is_none());
+        assert!(grades[1].error.as_ref().unwrap().contains("기본 편성"));
+        assert!(plan_import("x.xlsx", "2학년", partial.clone()).is_ok());
+        assert!(plan_import("x.xlsx", "1학년", partial).is_err());
+    }
+
+    #[test]
+    fn previews_a_single_grade_file_with_one_option() {
+        let grades = preview_grades("sample.xlsx", &parse_roster(&fixture()).unwrap()).unwrap();
+        assert_eq!(grades.len(), 1);
+        assert_eq!(
+            (grades[0].grade.as_str(), grades[0].students),
+            ("2학년", 240)
+        );
+        assert!(preview_grades("x.xlsx", &[]).is_err());
+    }
+
     #[test]
     fn rejects_missing_previous_seat() {
         let mut rows = parse_roster(&fixture()).unwrap();
         rows[0].prev_class = None;
-        let err = plan_import("x.xlsx", rows).unwrap_err();
+        let err = plan_import("x.xlsx", "2학년", rows).unwrap_err();
         assert!(err.to_string().contains("이전반·이전번호가 비어 있습니다"));
     }
 
@@ -866,7 +961,7 @@ mod tests {
     fn rejects_unassigned_file() {
         let mut rows = parse_roster(&fixture()).unwrap();
         rows[0].next_class = None;
-        let err = plan_import("x.xlsx", rows).unwrap_err();
+        let err = plan_import("x.xlsx", "2학년", rows).unwrap_err();
         assert!(err.to_string().contains("기본 편성"));
     }
 
@@ -875,7 +970,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut conn = crate::db::create_new(&dir.path().join("t.mix"), "t").unwrap();
         let bytes = std::fs::read(fixture()).unwrap();
-        let plan = plan_import("sample.xlsx", parse_roster_bytes(&bytes).unwrap()).unwrap();
+        let plan =
+            plan_import("sample.xlsx", "2학년", parse_roster_bytes(&bytes).unwrap()).unwrap();
         apply_import(&mut conn, PLAIN, "sample.xlsx", &bytes, &plan).unwrap();
         let n: i64 = conn
             .query_row("SELECT COUNT(*) FROM student", [], |r| r.get(0))

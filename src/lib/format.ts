@@ -40,3 +40,8 @@ export function formatScore(score: number | null | undefined, digits: 0 | 1 | 2 
 export function formatScoreDelta(score: number, digits: 0 | 1 | 2 = 2): string {
   return `${score >= 0 ? "+" : "-"}${formatScore(Math.abs(score), digits)}`;
 }
+
+/** 진급학년 표시. 나이스 값이 비어 있으면 그 사실을 적는다. */
+export function gradeLabel(grade: string): string {
+  return grade || "진급학년 없음";
+}
