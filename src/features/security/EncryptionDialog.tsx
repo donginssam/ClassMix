@@ -14,7 +14,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import type { EncryptionMode } from "@/features/board/uiStore";
 import { api, errorCode, errorMessage, type WorkspaceInfo } from "@/lib/api";
-import { closeWorkFile } from "@/lib/fileActions";
 import { useWorkspace } from "@/store/workspace";
 
 /** Rust `crypto::MIN_PASSWORD_LEN`과 같은 값 */
@@ -36,23 +35,30 @@ export function EncryptionDialog({ mode, onClose }: { mode: EncryptionMode | nul
 }
 
 /** success: [알림 제목, 덧붙일 설명] */
-function useSubmit(action: () => Promise<WorkspaceInfo>, success: [string, string?], onDone: () => void) {
+function useSubmit(
+  action: (sessionId: number) => Promise<WorkspaceInfo>,
+  success: [string, string?],
+  onDone: () => void,
+) {
+  const sessionId = useWorkspace((s) => s.workspace?.sessionId);
   const setWorkspace = useWorkspace((s) => s.setWorkspace);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const run = async () => {
+    if (sessionId === undefined) return;
     setBusy(true);
     setError(null);
     let ws: WorkspaceInfo;
     try {
-      ws = await action();
+      ws = await action(sessionId);
     } catch (e) {
+      if (useWorkspace.getState().workspace?.sessionId !== sessionId) return;
       if (errorCode(e) === "file_closed") {
         // 처리 도중 작업 파일이 닫혔다. 대화상자와 편성표 화면을 정리하고 다시 열도록 안내한다.
         setBusy(false);
         onDone();
         toast.error("작업 파일을 닫았습니다.", { description: errorMessage(e) });
-        await closeWorkFile();
+        await setWorkspace(null);
         return;
       }
       // 비밀번호가 틀린 경우 등: 대화상자에 그대로 보여 준다.
@@ -60,10 +66,11 @@ function useSubmit(action: () => Promise<WorkspaceInfo>, success: [string, strin
       setBusy(false);
       return;
     }
+    if (useWorkspace.getState().workspace?.sessionId !== sessionId) return;
     // 처리는 끝났다. 대화상자를 먼저 닫고 화면을 새로 읽는다.
     onDone();
     try {
-      await setWorkspace(ws);
+      await setWorkspace(ws, sessionId);
       toast.success(success[0], { description: success[1] });
     } catch (e) {
       toast.error("화면을 새로 고치지 못했습니다.", { description: errorMessage(e) });
@@ -77,7 +84,7 @@ function EnableBody({ onDone }: { onDone: () => void }) {
   const [pw2, setPw2] = useState("");
   const [understood, setUnderstood] = useState(false);
   const { busy, error, run } = useSubmit(
-    () => api.enableEncryption(pw),
+    (sessionId) => api.enableEncryption(sessionId, pw),
     ["작업 파일에 암호를 설정했습니다.", "다음에 열 때 비밀번호를 묻습니다."],
     onDone,
   );
@@ -158,7 +165,11 @@ function EnableBody({ onDone }: { onDone: () => void }) {
 
 function DisableBody({ onDone }: { onDone: () => void }) {
   const [pw, setPw] = useState("");
-  const { busy, error, run } = useSubmit(() => api.disableEncryption(pw), ["작업 파일의 암호를 해제했습니다."], onDone);
+  const { busy, error, run } = useSubmit(
+    (sessionId) => api.disableEncryption(sessionId, pw),
+    ["작업 파일의 암호를 해제했습니다."],
+    onDone,
+  );
   return (
     <DialogContent className="sm:max-w-md" onInteractOutside={(e) => busy && e.preventDefault()}>
       <DialogHeader>
@@ -208,7 +219,7 @@ function ChangeBody({ onDone }: { onDone: () => void }) {
   const [pw, setPw] = useState("");
   const [pw2, setPw2] = useState("");
   const { busy, error, run } = useSubmit(
-    () => api.changePassword(current, pw),
+    (sessionId) => api.changePassword(sessionId, current, pw),
     ["비밀번호를 바꿨습니다.", "다음에 열 때부터 새 비밀번호를 씁니다."],
     onDone,
   );

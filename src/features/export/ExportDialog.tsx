@@ -125,7 +125,7 @@ function ExportBody({
         ].join("\n"),
         duration: 10000,
       });
-      close();
+      if (useWorkspace.getState().workspace?.sessionId === workspace.sessionId) close();
     } catch (e) {
       toast.error("내보내지 못했습니다.", { description: errorMessage(e), duration: 10000 });
     } finally {
@@ -137,7 +137,10 @@ function ExportBody({
     if (!i.studentIds?.length) return;
     setHighlight(i.studentIds);
     close();
-    setTimeout(() => scrollToStudent(i.studentIds![0]), 50);
+    const first = i.studentIds[0];
+    setTimeout(() => {
+      if (useWorkspace.getState().workspace?.sessionId === workspace.sessionId) scrollToStudent(first);
+    }, 50);
   };
 
   return (

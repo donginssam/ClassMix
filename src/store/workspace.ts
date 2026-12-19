@@ -14,7 +14,16 @@ import {
 } from "@/lib/api";
 import { reuseList, reuseStudentPlacements, sameValue } from "./reuse";
 
+// 저장·암호 설정으로 세션이 바뀔 때만 이전 보드와 연결한다.
+export interface WorkspaceTransition {
+  sessionId: number;
+  continueFrom?: number;
+  promptReading?: boolean;
+}
+
 interface WorkspaceState extends BoardData {
+  /** 검색어 등 보드 내부 상태를 공유할 작업의 첫 세션 ID */
+  boardKey: number | null;
   workspace: WorkspaceInfo | null;
   studentsById: ReadonlyMap<number, Student>;
   rosterVersion: string | null;
@@ -24,12 +33,15 @@ interface WorkspaceState extends BoardData {
   undoIfLatest: (receipt: ChangeReceipt) => Promise<boolean | undefined>;
   /** XLSX를 막 가져와 로마자 성명 한글 표기 입력 단계를 띄워야 하는지 */
   pendingReadingPrompt: boolean;
-  setPendingReadingPrompt: (v: boolean) => void;
+  dismissReadingPrompt: (sessionId: number) => void;
   /** 작업 파일·보드 데이터를 다시 읽는다 */
-  refresh: () => Promise<void>;
+  refresh: (transition?: WorkspaceTransition) => Promise<void>;
   /** void를 반환하는 저장도 성공과 실패를 구분한다. 파일이 바뀌면 결과를 버린다. */
-  mutate: <T>(operation: () => Promise<T>, failure: string) => Promise<{ value: T; refreshed: boolean } | undefined>;
-  setWorkspace: (w: WorkspaceInfo | null) => Promise<void>;
+  mutate: <T>(
+    operation: (sessionId: number) => Promise<T>,
+    failure: string,
+  ) => Promise<{ value: T; refreshed: boolean } | undefined>;
+  setWorkspace: (w: WorkspaceInfo | null, continueFrom?: number) => Promise<void>;
   /** 변경 묶음을 적용하고 다시 읽는다. 성공하면 저장한 변경의 식별값을 돌려준다. */
   applyChange: (sessionId: number, cs: ChangeSet) => Promise<ChangeReceipt | null | undefined>;
   undo: () => Promise<void>;
@@ -62,6 +74,7 @@ function snapshotStudents(snapshot: WorkspaceSnapshot | null, previous: Workspac
   const board = snapshot?.board;
   if (!board) return null;
   if (board.students) return reuseList(previous.students, board.students, (s) => s.id);
+  if (snapshot?.workspace.sessionId !== previous.workspace?.sessionId) return null;
   if (!board.studentPlacements || !previous.rosterVersion || previous.rosterVersion !== snapshot.rosterVersion)
     return null;
   return reuseStudentPlacements(previous.students, previous.studentsById, board.studentPlacements);
@@ -69,9 +82,18 @@ function snapshotStudents(snapshot: WorkspaceSnapshot | null, previous: Workspac
 
 export const useWorkspace = create<WorkspaceState>((set, get) => {
   let refreshVersion = 0;
+  // 저장 직후 이력 조회 등으로 갱신이 겹쳐도 마지막 요청이 같은 전환 정보를 사용한다.
+  let pendingTransition: WorkspaceTransition | undefined;
 
-  const refresh = async () => {
-    const version = ++refreshVersion;
+  const clearBoard = async (workspace: WorkspaceInfo | null) => {
+    ++refreshVersion;
+    pendingTransition = undefined;
+    useBoardUi.getState().switchSession(false);
+    set({ workspace, boardKey: null, pendingReadingPrompt: false, ...EMPTY_BOARD });
+    await updateTitle(workspace);
+  };
+
+  const loadSnapshot = async (version: number, transition?: WorkspaceTransition) => {
     const includeHistory = useBoardUi.getState().prefs.historyOpen;
     const fetchSnapshot = (knownRosterVersion: string | null) =>
       api.getWorkspaceSnapshot(includeHistory, knownRosterVersion).catch((error: unknown) => {
@@ -80,7 +102,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         }
         throw error;
       });
-    let snapshot = await fetchSnapshot(get().rosterVersion);
+    const known = transition && transition.sessionId !== get().workspace?.sessionId ? null : get().rosterVersion;
+    let snapshot = await fetchSnapshot(known);
     if (version !== refreshVersion) return;
     let students = snapshotStudents(snapshot, get());
     if (snapshot?.board && !students) {
@@ -91,12 +114,25 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     }
     const board = snapshot?.board;
     let workspace = snapshot?.workspace ?? null;
+    if (!workspace || workspace.locked || !board || !students) return clearBoard(workspace);
+
+    const previous = get();
+    const changed = previous.workspace?.sessionId !== workspace.sessionId || previous.boardKey === null;
+    const expected = transition?.sessionId === workspace.sessionId;
+    const continuing =
+      expected && previous.boardKey !== null && transition.continueFrom === previous.workspace?.sessionId;
+    pendingTransition = undefined;
+    if (changed) useBoardUi.getState().switchSession(continuing);
+    const boardKey = changed && !continuing ? workspace.sessionId : previous.boardKey;
+    const pendingReadingPrompt =
+      (expected && transition.promptReading === true) || (!changed && previous.pendingReadingPrompt);
     set((prev) => {
       if (prev.workspace && workspace && sameValue(prev.workspace, workspace)) workspace = prev.workspace;
-      if (!board || !students) return { workspace, ...EMPTY_BOARD };
       const history = useBoardUi.getState().prefs.historyOpen ? board.history : null;
       return {
         workspace,
+        boardKey,
+        pendingReadingPrompt,
         students,
         studentsById: students === prev.students ? prev.studentsById : new Map(students.map((s) => [s.id, s])),
         rosterVersion: snapshot?.rosterVersion ?? null,
@@ -113,13 +149,33 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     await updateTitle(workspace);
   };
 
+  const refresh: WorkspaceState["refresh"] = async (transition) => {
+    const version = ++refreshVersion;
+    const active = transition ?? pendingTransition;
+    pendingTransition = active;
+    try {
+      await loadSnapshot(version, active);
+    } catch (error) {
+      // 이전 요청의 실패가 이미 전환된 화면을 지우지 않도록 한다.
+      if (version !== refreshVersion) return;
+      if (active && (active.sessionId !== get().workspace?.sessionId || get().workspace?.locked)) {
+        await clearBoard(null);
+        // 화면만 비우면 Rust에 남은 파일 때문에 첫 화면에서 새 파일을 만들 수 없다.
+        await api.closeWorkFile(active.sessionId).catch(() => undefined);
+      }
+      throw error;
+    } finally {
+      if (version === refreshVersion) pendingTransition = undefined;
+    }
+  };
+
   const mutate: WorkspaceState["mutate"] = async (operation, failure) => {
     const sessionId = get().workspace?.sessionId;
     if (sessionId === undefined) return;
     const current = () => get().workspace?.sessionId === sessionId;
     let result;
     try {
-      result = { value: await operation(), refreshed: false };
+      result = { value: await operation(sessionId), refreshed: false };
     } catch (e) {
       if (current()) toast.error(failure, { description: errorMessage(e) });
     }
@@ -137,7 +193,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     return current() ? result : undefined;
   };
 
-  const replay = async (operation: () => Promise<string | null>, action: string, failure: string) => {
+  const replay = async (operation: (sessionId: number) => Promise<string | null>, action: string, failure: string) => {
     const label = (await mutate(operation, failure))?.value;
     if (label) toast(`${action}: ${label}`);
     return label;
@@ -149,6 +205,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
 
   return {
     workspace: null,
+    boardKey: null,
     ...EMPTY_BOARD,
     setHistoryOpen: (open) => {
       useBoardUi.getState().setPrefs({ historyOpen: open });
@@ -156,16 +213,13 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       else set({ history: null, historyError: null });
     },
     pendingReadingPrompt: false,
-    setPendingReadingPrompt: (v) => set({ pendingReadingPrompt: v }),
+    dismissReadingPrompt: (sessionId) => {
+      if (get().workspace?.sessionId === sessionId) set({ pendingReadingPrompt: false });
+    },
     refresh,
-    setWorkspace: async (workspace) => {
-      if (workspace && !workspace.locked) {
-        await refresh();
-      } else {
-        ++refreshVersion;
-        set({ workspace, ...EMPTY_BOARD });
-        await updateTitle(workspace);
-      }
+    setWorkspace: async (workspace, continueFrom) => {
+      if (!workspace || workspace.locked) return clearBoard(workspace);
+      await refresh({ sessionId: workspace.sessionId, continueFrom });
     },
     mutate,
     applyChange: async (sessionId, cs) =>
@@ -176,7 +230,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     },
     undoIfLatest: async (receipt) => {
       if (get().workspace?.sessionId !== receipt.sessionId) return false;
-      const label = await replay(() => api.undoChange(receipt), "되돌리기", "되돌리지 못했습니다.");
+      const label = await replay((sessionId) => api.undoChange(sessionId, receipt), "되돌리기", "되돌리지 못했습니다.");
       return label === undefined ? undefined : label !== null;
     },
   };

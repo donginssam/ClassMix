@@ -46,9 +46,9 @@ export interface XlsxSource {
   grade: string;
 }
 
-export type CreatedFile = { report: ImportReport } & (
-  { status: "opened"; workspace: WorkspaceInfo } | { status: "saved"; path: string; warning: string }
-);
+export type SaveResult =
+  { status: "opened"; workspace: WorkspaceInfo } | { status: "saved"; path: string; warning: string };
+export type CreatedFile = { report: ImportReport } & SaveResult;
 
 /** 함께 내보낼 다른 학년 작업 파일 */
 export interface MergeFile {
@@ -269,13 +269,15 @@ const SHA256_HEX_LENGTH = 64;
 
 export const api = {
   previewXlsx: (path: string) => invoke<XlsxPreview>("preview_xlsx", { path }),
-  createWorkFile: (path: string, source: XlsxSource) => invoke<CreatedFile>("create_work_file", { path, source }),
+  createWorkFile: (sessionId: number | null, path: string, source: XlsxSource) =>
+    invoke<CreatedFile>("create_work_file", { sessionId, path, source }),
   openWorkFile: (path: string) => invoke<OpenResult>("open_work_file", { path }),
-  closeWorkFile: () => invoke<void>("close_work_file"),
+  /** sessionId를 주면 그 세션이 열려 있을 때만 닫는다. */
+  closeWorkFile: (sessionId?: number) => invoke<void>("close_work_file", { sessionId }),
   getWorkspaceSnapshot: (includeHistory: boolean, knownRosterVersion: string | null) =>
     invoke<WorkspaceSnapshot | null>("get_workspace_snapshot", { includeHistory, knownRosterVersion }),
-  saveWorkFileAs: (path: string) => invoke<WorkspaceInfo>("save_work_file_as", { path }),
-  saveWorkFileCopy: (path: string) => invoke<string>("save_work_file_copy", { path }),
+  saveWorkFileAs: (sessionId: number, path: string) => invoke<SaveResult>("save_work_file_as", { sessionId, path }),
+  saveWorkFileCopy: (sessionId: number, path: string) => invoke<string>("save_work_file_copy", { sessionId, path }),
   listRecentFiles: () => invoke<RecentFile[]>("list_recent_files"),
   removeRecentFile: (path: string) => invoke<void>("remove_recent_file", { path }),
   readPdfFile: async (path: string) => {
@@ -289,25 +291,30 @@ export const api = {
     invoke<PdfApplyReport>("apply_pdf_mapping", { sessionId, path, sha256, rows, links }),
   applyChange: (sessionId: number, change: ChangeSet) =>
     invoke<ChangeReceipt | null>("apply_change", { sessionId, change }),
-  undoChange: (expected?: ChangeReceipt) => invoke<string | null>("undo_change", { expected }),
-  redoChange: () => invoke<string | null>("redo_change"),
-  setMemo: (studentId: number, memo: string | null) => invoke<void>("set_memo", { studentId, memo }),
-  createRule: (rule: { kind: RuleKind; reason: string | null; members: RuleMember[] }) =>
-    invoke<number>("create_rule", { rule }),
-  updateRule: (id: number, enabled: boolean, reason: string | null) =>
-    invoke<void>("update_rule", { id, enabled, reason }),
-  deleteRule: (id: number) => invoke<void>("delete_rule", { id }),
-  resolveTwinCandidates: (register: number[][], dismiss: number[][]) =>
-    invoke<void>("resolve_twin_candidates", { register, dismiss }),
+  undoChange: (sessionId: number, expected?: ChangeReceipt) =>
+    invoke<string | null>("undo_change", { sessionId, expected }),
+  redoChange: (sessionId: number) => invoke<string | null>("redo_change", { sessionId }),
+  setMemo: (sessionId: number, studentId: number, memo: string | null) =>
+    invoke<void>("set_memo", { sessionId, studentId, memo }),
+  createRule: (sessionId: number, rule: { kind: RuleKind; reason: string | null; members: RuleMember[] }) =>
+    invoke<number>("create_rule", { sessionId, rule }),
+  updateRule: (sessionId: number, id: number, enabled: boolean, reason: string | null) =>
+    invoke<void>("update_rule", { sessionId, id, enabled, reason }),
+  deleteRule: (sessionId: number, id: number) => invoke<void>("delete_rule", { sessionId, id }),
+  resolveTwinCandidates: (sessionId: number, register: number[][], dismiss: number[][]) =>
+    invoke<void>("resolve_twin_candidates", { sessionId, register, dismiss }),
   sourceGrades: () => invoke<GradeCount[]>("source_grades"),
   checkMergeFile: (sessionId: number, file: MergeFile) => invoke<GradeCount[]>("check_merge_file", { sessionId, file }),
   exportXlsx: (sessionId: number, path: string, merge: MergeFile | null) =>
     invoke<ExportReport>("export_xlsx", { sessionId, path, merge }),
-  unlockWorkFile: (password: string) => invoke<WorkspaceInfo>("unlock_work_file", { password }),
-  enableEncryption: (password: string) => invoke<WorkspaceInfo>("enable_encryption", { password }),
-  disableEncryption: (password: string) => invoke<WorkspaceInfo>("disable_encryption", { password }),
-  changePassword: (current: string, newPassword: string) =>
-    invoke<WorkspaceInfo>("change_password", { current, newPassword }),
+  unlockWorkFile: (sessionId: number, password: string) =>
+    invoke<WorkspaceInfo>("unlock_work_file", { sessionId, password }),
+  enableEncryption: (sessionId: number, password: string) =>
+    invoke<WorkspaceInfo>("enable_encryption", { sessionId, password }),
+  disableEncryption: (sessionId: number, password: string) =>
+    invoke<WorkspaceInfo>("disable_encryption", { sessionId, password }),
+  changePassword: (sessionId: number, current: string, newPassword: string) =>
+    invoke<WorkspaceInfo>("change_password", { sessionId, current, newPassword }),
   /** 더블클릭·두 번째 실행으로 받은 .mix 경로(한 번만 돌려줌) */
   takeLaunchFile: () => invoke<string | null>("take_launch_file"),
   fileAssociationStatus: () => invoke<AssociationStatus>("file_association_status"),

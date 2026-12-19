@@ -4,14 +4,13 @@ import { dragRegion, TitleBar } from "@/app/TitleBar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { api, errorMessage } from "@/lib/api";
-import { closeWorkFile } from "@/lib/fileActions";
+import { errorMessage } from "@/lib/api";
+import { closeWorkFile, unlockWorkFile } from "@/lib/fileActions";
 import { useWorkspace } from "@/store/workspace";
 
 /** 암호가 걸린 작업 파일을 열 때 비밀번호를 받는다. */
 export function UnlockScreen() {
   const workspace = useWorkspace((s) => s.workspace)!;
-  const setWorkspace = useWorkspace((s) => s.setWorkspace);
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -21,9 +20,7 @@ export function UnlockScreen() {
     setBusy(true);
     setError(null);
     try {
-      const ws = await api.unlockWorkFile(password);
-      setPassword("");
-      await setWorkspace(ws);
+      await unlockWorkFile(workspace.sessionId, password);
     } catch (e) {
       setError(errorMessage(e));
     } finally {

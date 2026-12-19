@@ -12,13 +12,14 @@ mod roster;
 mod settings;
 #[cfg(test)]
 mod test_support;
+mod workspace;
 mod xlsx_import;
 
 use std::path::PathBuf;
 
 use tauri::{AppHandle, Emitter, Manager, RunEvent};
 
-use commands::AppState;
+use workspace::AppState;
 
 /// 화면에 "열 파일이 있다"고 알리는 이벤트. 경로는 `take_launch_file`로 가져간다.
 const OPEN_FILE_EVENT: &str = "open-file-requested";

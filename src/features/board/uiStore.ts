@@ -52,6 +52,7 @@ function loadPrefs(): ViewPrefs {
 }
 
 interface BoardUi {
+  switchSession: (keepSelection: boolean) => void;
   /** 선택한 학생(최대 2명) */
   selected: number[];
   toggleSelect: (id: number) => void;
@@ -70,6 +71,13 @@ interface BoardUi {
 }
 
 export const useBoardUi = create<BoardUi>((set, get) => ({
+  // 파일마다 학생 ID가 겹친다. 같은 작업을 이어갈 때만 선택과 강조를 유지한다.
+  switchSession: (keepSelection) =>
+    set({
+      dialog: null,
+      previewViolation: new Set<number>(),
+      ...(keepSelection ? {} : { selected: [], highlight: new Set<number>() }),
+    }),
   selected: [],
   toggleSelect: (id) => {
     const cur = get().selected;

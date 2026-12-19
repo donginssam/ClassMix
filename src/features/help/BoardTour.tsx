@@ -75,13 +75,17 @@ export function BoardTour() {
   const openDialog = useBoardUi((s) => s.openDialog);
   const closeDialog = useBoardUi((s) => s.closeDialog);
   const readOnly = useWorkspace((s) => s.workspace?.readOnly ?? true);
+  const sessionId = useWorkspace((s) => s.workspace?.sessionId);
   const pendingReadingPrompt = useWorkspace((s) => s.pendingReadingPrompt);
 
   useEffect(() => {
     if (dialog || readOnly || pendingReadingPrompt || tourSeen()) return;
-    const timer = window.setTimeout(() => openDialog({ kind: "tour" }), AUTO_START_MS);
+    const timer = window.setTimeout(() => {
+      if (useWorkspace.getState().workspace?.sessionId === sessionId && !useBoardUi.getState().dialog)
+        openDialog({ kind: "tour" });
+    }, AUTO_START_MS);
     return () => window.clearTimeout(timer);
-  }, [dialog, readOnly, pendingReadingPrompt, openDialog]);
+  }, [sessionId, dialog, readOnly, pendingReadingPrompt, openDialog]);
 
   const close = () => {
     markTourSeen();

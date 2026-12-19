@@ -36,10 +36,7 @@ export function CreateScreen({ onClose }: { onClose: () => void }) {
       setError(grade.error);
       return;
     }
-    const res = await createWorkFileWithDialog(
-      { path, sha256: preview.sha256, grade: grade.grade },
-      workspace?.path ?? null,
-    );
+    const res = await createWorkFileWithDialog({ path, sha256: preview.sha256, grade: grade.grade }, workspace);
     if (res?.status === "opened") setCreated(res);
     else if (res) onClose();
   };
@@ -191,8 +188,6 @@ export function CreateScreen({ onClose }: { onClose: () => void }) {
         onClose={async () => {
           if (!created) return;
           setCreated(null);
-          // 로마자 성명 학생이 있으면 보드에서 한글 표기 입력 단계를 띄운다.
-          if (created.report.romanNameCount > 0) useWorkspace.getState().setPendingReadingPrompt(true);
           await finishCreate(created);
         }}
       />

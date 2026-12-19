@@ -18,6 +18,7 @@ import { useWorkspace } from "@/store/workspace";
 
 export default function App() {
   const workspace = useWorkspace((s) => s.workspace);
+  const boardKey = useWorkspace((s) => s.boardKey);
   const refresh = useWorkspace((s) => s.refresh);
   const [ready, setReady] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -63,9 +64,9 @@ export default function App() {
       ) : (
         <StartScreen onCreate={() => setCreating(true)} />
       );
-    else if (workspace.locked) screen = <UnlockScreen />;
+    else if (workspace.locked) screen = <UnlockScreen key={workspace.sessionId} />;
     else if (workspace.studentCount === 0) screen = <CreateScreen key={workspace.sessionId} onClose={closeWorkFile} />;
-    else screen = <BoardScreen />;
+    else screen = <BoardScreen key={boardKey} />;
   }
 
   return (

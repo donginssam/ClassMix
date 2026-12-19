@@ -1,0 +1,152 @@
+//! XLSX와 PDF 미리보기, 매핑 및 학년 병합 내보내기.
+use super::AppState;
+use crate::crypto::{self, Cipher, Codec};
+use crate::error::{AppError, AppResult};
+use crate::export::{self, ExportReport};
+use crate::paths::{ensure_extension, file_name, has_extension, read_document};
+use crate::roster::{self, PdfApplyReport, PdfLink, PdfRowInput};
+use crate::xlsx_import::{GradeCount, GradeOption};
+use crate::{db, xlsx_import};
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+const MAX_PDF_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_PDF_ROWS: usize = 10_000;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct XlsxPreview {
+    pub sha256: String,
+    pub grades: Vec<GradeOption>,
+}
+
+pub(crate) fn preview_xlsx_file(path: &Path) -> AppResult<XlsxPreview> {
+    let bytes = xlsx_import::read_xlsx_file(path)?;
+    let rows = xlsx_import::parse_roster_bytes(&bytes)?;
+    Ok(XlsxPreview {
+        sha256: db::sha256_hex(&bytes),
+        grades: xlsx_import::preview_grades(&file_name(path), &rows)?,
+    })
+}
+
+pub(crate) fn pdf_preview(path: &Path) -> AppResult<Vec<u8>> {
+    let mut bytes = read_pdf(path)?;
+    let mut response = db::sha256_hex(&bytes).into_bytes();
+    response.append(&mut bytes);
+    Ok(response)
+}
+
+fn read_pdf(path: &Path) -> AppResult<Vec<u8>> {
+    if !has_extension(path, "pdf") {
+        return Err(AppError::InvalidInput("PDF 파일이 아닙니다.".into()));
+    }
+    read_document(path, MAX_PDF_BYTES, "PDF")
+}
+
+/// 검토한 PDF와 같은 내용일 때만 바이트를 돌려준다. 확인한 해시는 저장할 때 그대로 쓴다.
+pub(super) fn read_reviewed_pdf(path: &Path, expected_sha256: &str) -> AppResult<Vec<u8>> {
+    let bytes = read_pdf(path)?;
+    if db::sha256_hex(&bytes) != expected_sha256 {
+        return Err(AppError::InvalidInput(
+            "검토한 뒤 PDF가 바뀌었습니다. PDF를 다시 불러와 주세요.".into(),
+        ));
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn apply_pdf_mapping(
+    state: &AppState,
+    session_id: u64,
+    path: String,
+    sha256: String,
+    rows: Vec<PdfRowInput>,
+    links: Vec<PdfLink>,
+) -> AppResult<PdfApplyReport> {
+    if rows.len() > MAX_PDF_ROWS || links.len() > rows.len() {
+        return Err(AppError::InvalidInput(
+            "반영할 PDF 학생 행 또는 연결이 너무 많습니다.".into(),
+        ));
+    }
+    let src = PathBuf::from(&path);
+    let file_name = file_name(&src);
+    let bytes = read_reviewed_pdf(&src, &sha256)?;
+    state.with_writable_file(session_id, |wf| {
+        let report = roster::apply_pdf(
+            &mut wf.conn,
+            codec!(wf),
+            &file_name,
+            &bytes,
+            &sha256,
+            &rows,
+            &links,
+        )?;
+        wf.invalidate_roster();
+        Ok(report)
+    })
+}
+
+/// 함께 내보낼 다른 학년 작업 파일
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeFile {
+    pub(super) path: String,
+    pub(super) password: Option<String>,
+}
+
+/// 합칠 작업 파일을 연다. 지금 파일을 바꾸지 않고, 암호가 걸려 있으면 비밀번호가 필요하다(없으면 `Locked`).
+fn open_merge_file(
+    state: &AppState,
+    session_id: u64,
+    file: &MergeFile,
+) -> AppResult<(Connection, Option<Cipher>)> {
+    let path = Path::new(&file.path);
+    state.with_session(session_id, |wf| {
+        wf.ensure_not_current(
+            path,
+            "지금 열려 있는 작업 파일입니다. 다른 학년 파일을 골라 주세요.",
+        )
+    })?;
+    let (conn, _) = db::open_existing(path)?;
+    let cipher = match (crypto::header(&conn)?, file.password.as_deref()) {
+        (None, _) => None,
+        (Some(_), None) => return Err(AppError::Locked),
+        (Some(header), Some(password)) => Some(crypto::unlock(&header, password)?),
+    };
+    Ok((conn, cipher))
+}
+
+/// 열린 작업 파일의 원본 XLSX에 든 진급학년과 학생 수
+pub(crate) fn source_grades(state: &AppState) -> AppResult<Vec<GradeCount>> {
+    state.with_file(|wf| export::source_grades(&wf.conn, codec!(wf)))
+}
+
+pub(crate) fn check_merge(
+    state: &AppState,
+    session_id: u64,
+    file: &MergeFile,
+) -> AppResult<Vec<GradeCount>> {
+    let (conn, cipher) = open_merge_file(state, session_id, file)?;
+    state.with_session(session_id, |wf| {
+        export::check_merge(&wf.conn, codec!(wf), (&conn, Codec(cipher.as_ref())))
+    })
+}
+
+pub(crate) fn export_xlsx(
+    state: &AppState,
+    session_id: u64,
+    path: String,
+    merge: Option<MergeFile>,
+) -> AppResult<ExportReport> {
+    let target = ensure_extension(&path, "xlsx");
+    let other = merge
+        .map(|file| open_merge_file(state, session_id, &file))
+        .transpose()?;
+    state.with_session(session_id, |wf| {
+        wf.ensure_not_current(&target, "작업 파일 자리에 저장할 수 없습니다.")?;
+        let other = other
+            .as_ref()
+            .map(|(conn, cipher)| (conn, Codec(cipher.as_ref())));
+        export::export_xlsx(&wf.conn, codec!(wf), other, &target)
+    })
+}

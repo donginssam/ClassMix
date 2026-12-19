@@ -1,10 +1,9 @@
 /** 작업 파일(.mix) 새로 만들기·열기·저장·닫기 동작. */
 import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import { toast } from "sonner";
-import { api, type CreatedFile, errorMessage, type XlsxSource } from "@/lib/api";
+import { api, type CreatedFile, type SaveResult, type WorkspaceInfo, errorMessage, type XlsxSource } from "@/lib/api";
 import { fileNameOf } from "@/lib/path";
-import { useBoardUi } from "@/features/board/uiStore";
-import { useWorkspace } from "@/store/workspace";
+import { useWorkspace, type WorkspaceTransition } from "@/store/workspace";
 
 const MIX_FILTER = [{ name: "ClassMix 작업 파일", extensions: ["mix"] }];
 
@@ -22,33 +21,33 @@ function defaultFileName(grade = "") {
  */
 export async function createWorkFileWithDialog(
   source: XlsxSource,
-  defaultPath: string | null = null,
+  workspace: Pick<WorkspaceInfo, "path" | "sessionId"> | null = null,
 ): Promise<CreatedFile | null> {
   const path = await save({
     title: "새 반편성 파일 만들기",
-    defaultPath: defaultPath ?? defaultFileName(source.grade),
+    defaultPath: workspace?.path ?? defaultFileName(source.grade),
     filters: MIX_FILTER,
   });
   if (!path) return null;
   let result: CreatedFile;
   try {
-    result = await api.createWorkFile(path, source);
+    result = await api.createWorkFile(workspace?.sessionId ?? null, path, source);
   } catch (e) {
     toast.error("파일을 만들지 못했습니다.", { description: errorMessage(e) });
-    await syncAfterCreate();
+    await syncAfterSave();
     return null;
   }
   if (result.status === "saved") {
     toast.warning("파일을 만들었지만 열지 못했습니다. 다시 열어 주세요.", {
       description: `${result.path}\n${result.warning}`,
     });
-    await syncAfterCreate();
+    await syncAfterSave();
   }
   return result;
 }
 
-export async function finishCreate({ workspace }: Extract<CreatedFile, { status: "opened" }>): Promise<void> {
-  if (await syncAfterCreate()) {
+export async function finishCreate({ workspace, report }: Extract<CreatedFile, { status: "opened" }>): Promise<void> {
+  if (await syncAfterSave({ sessionId: workspace.sessionId, promptReading: report.romanNameCount > 0 })) {
     toast.success(`${workspace.fileName} 파일을 만들었습니다.`);
   } else {
     toast.warning("파일을 만들었지만 화면을 갱신하지 못했습니다. 다시 열어 주세요.", {
@@ -58,23 +57,24 @@ export async function finishCreate({ workspace }: Extract<CreatedFile, { status:
 }
 
 // 교체 실패 시에도 원본을 다시 열면서 세션이 바뀔 수 있다.
-async function syncAfterCreate(): Promise<boolean> {
+async function syncAfterSave(transition?: WorkspaceTransition): Promise<boolean> {
   try {
-    await useWorkspace.getState().refresh();
+    await useWorkspace.getState().refresh(transition);
     return true;
   } catch {
-    // 이전 보드에서 새 파일을 편집하지 않도록 한다.
-    await useWorkspace.getState().setWorkspace(null);
+    // 교체 여부를 모르는 생성 실패 경로에서는 이전 세션을 화면에 남기지 않는다.
+    if (!transition) {
+      await api.closeWorkFile().catch(() => undefined);
+      await useWorkspace.getState().setWorkspace(null);
+    }
     return false;
   }
 }
 
 export async function openWorkFilePath(path: string): Promise<boolean> {
+  let res;
   try {
-    const res = await api.openWorkFile(path);
-    await useWorkspace.getState().setWorkspace(res.workspace);
-    for (const w of res.warnings) toast.warning(w, { duration: 10000 });
-    return true;
+    res = await api.openWorkFile(path);
   } catch (e) {
     toast.error("파일을 열지 못했습니다.", { description: errorMessage(e) });
     // 열기에 실패하면 지금 파일은 그대로 열려 있다. 화면을 Rust 상태와 맞춘다.
@@ -84,17 +84,27 @@ export async function openWorkFilePath(path: string): Promise<boolean> {
       .catch(() => undefined);
     return false;
   }
+  try {
+    await useWorkspace.getState().setWorkspace(res.workspace);
+  } catch (e) {
+    toast.error("파일을 열었지만 화면을 갱신하지 못했습니다. 다시 열어 주세요.", { description: errorMessage(e) });
+    return false;
+  }
+  for (const w of res.warnings) toast.warning(w, { duration: 10000 });
+  return true;
 }
 
 /**
- * 보드에 남은 선택·강조·대화상자를 지운다. 학생 id는 파일마다 1부터 매겨지므로,
- * 남겨 두면 다음 파일에서 같은 id의 다른 학생이 선택된 것처럼 보인다.
+ * 비밀번호로 잠금을 푼다. 비밀번호가 틀리면 그대로 던져 잠금 화면에 표시한다.
+ * 푼 뒤 화면을 읽지 못하면 파일과 잠금 화면이 닫히므로 알림으로 이유를 남긴다.
  */
-function resetBoardUi() {
-  const ui = useBoardUi.getState();
-  ui.closeDialog();
-  ui.clearSelection();
-  ui.setHighlight([]);
+export async function unlockWorkFile(sessionId: number, password: string): Promise<void> {
+  const workspace = await api.unlockWorkFile(sessionId, password);
+  try {
+    await useWorkspace.getState().setWorkspace(workspace);
+  } catch (e) {
+    toast.error("잠금을 풀었지만 내용을 읽지 못해 파일을 닫았습니다.", { description: errorMessage(e) });
+  }
 }
 
 function samePath(a: string, b: string) {
@@ -121,8 +131,7 @@ export async function openRequestedFile(path: string, opts: { confirm?: boolean 
         `지금 열린 ${current.fileName} 파일을 닫고 ${fileNameOf(path)} 파일을 열까요?\n지금 파일의 변경 내용은 이미 저장되어 있습니다.`,
         { title: "다른 파일 열기", kind: "info", okLabel: "닫고 열기", cancelLabel: "취소" },
       ).catch(() => false));
-    if (!ok) return false;
-    resetBoardUi();
+    if (!ok || useWorkspace.getState().workspace?.sessionId !== current.sessionId) return false;
   }
   return openWorkFilePath(path);
 }
@@ -136,25 +145,40 @@ export async function openWorkFileWithDialog(): Promise<boolean> {
 
 export async function saveWorkFileAsWithDialog(): Promise<void> {
   const ws = useWorkspace.getState().workspace;
+  if (!ws) return;
   const path = await save({
     title: "다른 이름으로 저장",
-    defaultPath: ws ? ws.fileName.replace(/\.mix$/i, "_사본.mix") : defaultFileName(),
+    defaultPath: ws.fileName.replace(/\.mix$/i, "_사본.mix"),
     filters: MIX_FILTER,
   });
   if (!path) return;
+  let result: SaveResult;
   try {
-    const next = await api.saveWorkFileAs(path);
-    await useWorkspace.getState().setWorkspace(next);
-    toast.success("다른 이름으로 저장했습니다.", {
-      description: `${fileNameOf(next.path)}\n이제 이 파일에서 작업합니다.`,
-    });
+    result = await api.saveWorkFileAs(ws.sessionId, path);
   } catch (e) {
     toast.error("저장하지 못했습니다.", { description: errorMessage(e) });
+    return;
+  }
+  if (result.status === "saved") {
+    toast.warning("사본을 저장했지만 열지 못했습니다. 원본에서 계속 작업합니다.", {
+      description: `${result.path}\n${result.warning}`,
+    });
+    return;
+  }
+  if (await syncAfterSave({ sessionId: result.workspace.sessionId, continueFrom: ws.sessionId })) {
+    toast.success("다른 이름으로 저장했습니다.", {
+      description: `${result.workspace.fileName}\n이제 이 파일에서 작업합니다.`,
+    });
+  } else {
+    toast.warning("사본을 저장했지만 화면을 갱신하지 못했습니다. 다시 열어 주세요.", {
+      description: result.workspace.path,
+    });
   }
 }
 
 export async function saveWorkFileCopyWithDialog(): Promise<void> {
   const ws = useWorkspace.getState().workspace;
+  if (!ws) return;
   const stamp = new Date()
     .toISOString()
     .slice(0, 16)
@@ -162,12 +186,12 @@ export async function saveWorkFileCopyWithDialog(): Promise<void> {
     .replace(/^(\d{8})/, "$1-");
   const path = await save({
     title: "사본 저장(백업)",
-    defaultPath: ws ? ws.fileName.replace(/\.mix$/i, `_백업_${stamp}.mix`) : defaultFileName(),
+    defaultPath: ws.fileName.replace(/\.mix$/i, `_백업_${stamp}.mix`),
     filters: MIX_FILTER,
   });
   if (!path) return;
   try {
-    const saved = await api.saveWorkFileCopy(path);
+    const saved = await api.saveWorkFileCopy(ws.sessionId, path);
     toast.success("사본을 저장했습니다.", {
       description: `${fileNameOf(saved)}\n지금 파일에서 계속 작업합니다.`,
     });
@@ -177,10 +201,6 @@ export async function saveWorkFileCopyWithDialog(): Promise<void> {
 }
 
 export async function closeWorkFile(): Promise<void> {
-  try {
-    await api.closeWorkFile();
-  } finally {
-    resetBoardUi();
-    await useWorkspace.getState().setWorkspace(null);
-  }
+  await api.closeWorkFile();
+  await useWorkspace.getState().setWorkspace(null);
 }

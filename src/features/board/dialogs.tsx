@@ -176,7 +176,13 @@ function MemoDialogBody({ student, onClose }: { student: Student; onClose: () =>
   const [value, setValue] = useState(student.memo ?? "");
 
   const submit = async () => {
-    if (await mutate(() => api.setMemo(student.id, value.trim() || null), "메모를 저장하지 못했습니다.")) onClose();
+    if (
+      await mutate(
+        (sessionId) => api.setMemo(sessionId, student.id, value.trim() || null),
+        "메모를 저장하지 못했습니다.",
+      )
+    )
+      onClose();
   };
 
   return (

@@ -118,8 +118,8 @@ function NewRuleForm({ kind, students, preselect }: { kind: RuleKind; students: 
 
   const save = async () => {
     const saved = await mutate(
-      () =>
-        api.createRule({
+      (sessionId) =>
+        api.createRule(sessionId, {
           kind,
           reason: reason.trim() || null,
           members: [
@@ -203,8 +203,8 @@ function RuleList({
   );
 
   const update = (r: Rule, enabled: boolean, reason: string | null) =>
-    mutate(() => api.updateRule(r.id, enabled, reason), "규칙을 바꾸지 못했습니다.");
-  const remove = (r: Rule) => mutate(() => api.deleteRule(r.id), "규칙을 지우지 못했습니다.");
+    mutate((sessionId) => api.updateRule(sessionId, r.id, enabled, reason), "규칙을 바꾸지 못했습니다.");
+  const remove = (r: Rule) => mutate((sessionId) => api.deleteRule(sessionId, r.id), "규칙을 지우지 못했습니다.");
 
   if (sorted.length === 0) return <p className="py-6 text-center text-sm text-muted-foreground">규칙이 없습니다.</p>;
 

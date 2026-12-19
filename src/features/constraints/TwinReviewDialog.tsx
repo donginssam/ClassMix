@@ -44,7 +44,10 @@ export function TwinReviewDialog({ open, onClose }: { open: boolean; onClose: ()
     const dismiss = candidates.filter((c) => choices.get(c.key) === "dismiss").map((c) => c.studentIds);
     setBusy(true);
     try {
-      if (!(await mutate(() => api.resolveTwinCandidates(register, dismiss), "저장하지 못했습니다."))) return;
+      if (
+        !(await mutate((sessionId) => api.resolveTwinCandidates(sessionId, register, dismiss), "저장하지 못했습니다."))
+      )
+        return;
       toast.success(`쌍둥이 규칙 ${register.length}개를 만들었습니다.`, {
         description: dismiss.length ? `${dismiss.length}건은 "아님"으로 넘겨 다시 묻지 않습니다.` : undefined,
       });

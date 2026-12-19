@@ -294,9 +294,13 @@ pub fn insert_source_file(
 /// 일관된 단일 파일 사본을 만든다(`VACUUM INTO`). 예전 버전의 열림 표시(PC 이름)는 사본에 남기지 않는다.
 /// 임시 파일에 다 만든 뒤 바꿔 넣으므로, 실패해도 대상 위치의 기존 파일은 그대로 남는다.
 pub fn vacuum_into(conn: &Connection, target: &Path) -> AppResult<()> {
+    stage_copy(conn, target)?.publish()
+}
+
+pub fn stage_copy(conn: &Connection, target: &Path) -> AppResult<StagedFile> {
     ensure_local_volume(target)?;
     validate_schema(conn)?;
-    copy_through_staging(conn, target, |copy| {
+    stage_vacuum(conn, target, |copy| {
         validate_schema(copy)?;
         copy.execute(
             "UPDATE meta SET opened_by = NULL, opened_at = NULL WHERE id = 1",
@@ -311,22 +315,23 @@ pub fn vacuum_into(conn: &Connection, target: &Path) -> AppResult<()> {
 /// 원본을 다른 핸들로 열어 복사하지 않는다(유닉스에서 그 핸들을 닫으면 SQLite의 잠금이 풀린다, `FileId` 참고).
 fn backup_into(conn: &Connection, target: &Path) -> AppResult<()> {
     let header = read_header(conn)?;
-    copy_through_staging(conn, target, |copy| {
+    stage_vacuum(conn, target, |copy| {
         if read_header(copy)? != header {
             return Err(AppError::Other(
                 "백업 사본을 확인하지 못했습니다. 파일을 바꾸지 않았습니다.".into(),
             ));
         }
         Ok(())
-    })
+    })?
+    .publish()
 }
 
-/// `VACUUM INTO`로 임시 파일에 일관된 사본을 만들고, `check`를 통과하면 `target`에 바꿔 넣는다.
-fn copy_through_staging(
+/// 사본을 검증한 뒤 반환한다. 최종 교체는 호출자가 맡는다.
+fn stage_vacuum(
     conn: &Connection,
     target: &Path,
     check: impl FnOnce(&Connection) -> AppResult<()>,
-) -> AppResult<()> {
+) -> AppResult<StagedFile> {
     let staged = StagedFile::new(target)?;
     {
         let tmp_str = staged
@@ -339,7 +344,7 @@ fn copy_through_staging(
         let copy = open_connection(staged.path(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         check(&copy)?;
     }
-    staged.publish()
+    Ok(staged)
 }
 
 #[cfg(test)]
