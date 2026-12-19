@@ -1,5 +1,6 @@
 /** 보드 화면 상태(선택·대화상자·하이라이트·표시 옵션). 학생 데이터는 이 스토어에 저장하지 않는다. */
 import { create } from "zustand";
+import type { HelpTopic } from "@/features/help/HelpDialog";
 
 export type BoardDialog =
   | { kind: "number"; studentId: number }
@@ -12,7 +13,8 @@ export type BoardDialog =
   | { kind: "reset" }
   | { kind: "pdf" }
   | { kind: "settings" }
-  | { kind: "shortcuts" }
+  | { kind: "help"; topic?: HelpTopic }
+  | { kind: "tour" }
   | { kind: "encryption"; mode: EncryptionMode };
 
 /** 암호 대화상자 종류. 열 때 정해 두어, 처리 뒤 파일 상태가 바뀌어도 내용이 다른 대화상자로 바뀌지 않게 한다. */

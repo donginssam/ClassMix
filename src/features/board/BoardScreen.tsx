@@ -72,7 +72,8 @@ import { TwinReviewDialog, useTwinCandidates } from "@/features/constraints/Twin
 import { twinCandidates } from "@/domain/siblings";
 import { ExportDialog } from "@/features/export/ExportDialog";
 import { SettingsDialog } from "@/features/settings/SettingsDialog";
-import { ShortcutsDialog } from "@/features/settings/ShortcutsDialog";
+import { BoardTour } from "@/features/help/BoardTour";
+import { HelpDialog } from "@/features/help/HelpDialog";
 import { EncryptionDialog } from "@/features/security/EncryptionDialog";
 import { BalanceMeters } from "@/features/stats/BalanceMeters";
 import { StatsPanel } from "@/features/stats/StatsPanel";
@@ -247,7 +248,7 @@ export function BoardScreen() {
       }
       if (isHelpKey(e)) {
         e.preventDefault();
-        openDialog({ kind: "shortcuts" });
+        openDialog({ kind: "help" });
         return;
       }
       if (isTyping(e)) return;
@@ -361,7 +362,7 @@ export function BoardScreen() {
         <GlassGroup>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="sm" className="rounded-full" disabled={readOnly}>
+              <Button data-tour="number" variant="ghost" size="sm" className="rounded-full" disabled={readOnly}>
                 <ArrowDownUp data-icon="inline-start" />
                 번호
                 <ChevronDown data-icon="inline-end" />
@@ -388,7 +389,13 @@ export function BoardScreen() {
             </DropdownMenuContent>
           </DropdownMenu>
 
-          <Button variant="ghost" size="sm" className="rounded-full" onClick={() => openDialog({ kind: "separation" })}>
+          <Button
+            data-tour="separation"
+            variant="ghost"
+            size="sm"
+            className="rounded-full"
+            onClick={() => openDialog({ kind: "separation" })}
+          >
             <ShieldAlert data-icon="inline-start" />
             분리 학생
             {violations.length > 0 && (
@@ -450,7 +457,7 @@ export function BoardScreen() {
 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="sm" className="glass h-8 rounded-full pr-2.5! pl-3.5!">
+            <Button data-tour="file" variant="ghost" size="sm" className="glass h-8 rounded-full pr-2.5! pl-3.5!">
               파일
               <ChevronDown data-icon="inline-end" />
             </Button>
@@ -500,10 +507,11 @@ export function BoardScreen() {
               </DropdownMenuItem>
             )}
             <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => openDialog({ kind: "shortcuts" })}>
-              단축키…
+            <DropdownMenuItem onSelect={() => openDialog({ kind: "help" })}>
+              도움말…
               <DropdownMenuShortcut>F1</DropdownMenuShortcut>
             </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => openDialog({ kind: "tour" })}>화면 따라가기</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => openDialog({ kind: "settings" })}>설정 및 정보…</DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem onSelect={closeWorkFile}>닫기</DropdownMenuItem>
@@ -511,6 +519,7 @@ export function BoardScreen() {
         </DropdownMenu>
 
         <Button
+          data-tour="export"
           size="sm"
           className="h-8 rounded-full pr-3.5! pl-3! shadow-sm"
           onClick={() => openDialog({ kind: "export" })}
@@ -611,7 +620,7 @@ export function BoardScreen() {
                 (selStudents.length > 0 || highlight.size > 0) && "pb-20",
               )}
             >
-              <main className="glass-strong min-h-0 flex-1 overflow-auto rounded-2xl select-none">
+              <main data-tour="board" className="glass-strong min-h-0 flex-1 overflow-auto rounded-2xl select-none">
                 <div className="flex w-max min-w-full">
                   <NumberAxis rows={rows} pdf={hasPdf} />
                   {classes.map((c) => (
@@ -660,7 +669,13 @@ export function BoardScreen() {
       <TwinReviewDialog open={dialog?.kind === "twins"} onClose={closeDialog} />
       <ExportDialog />
       <SettingsDialog open={dialog?.kind === "settings"} onOpenChange={(o) => !o && closeDialog()} />
-      <ShortcutsDialog open={dialog?.kind === "shortcuts"} onOpenChange={(o) => !o && closeDialog()} />
+      <HelpDialog
+        open={dialog?.kind === "help"}
+        topic={dialog?.kind === "help" ? dialog.topic : undefined}
+        onOpenChange={(o) => !o && closeDialog()}
+        onStartTour={() => openDialog({ kind: "tour" })}
+      />
+      <BoardTour />
       <EncryptionDialog mode={dialog?.kind === "encryption" ? dialog.mode : null} onClose={closeDialog} />
       <PdfImportDialog
         open={dialog?.kind === "pdf"}

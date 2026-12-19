@@ -12,7 +12,7 @@ export function isTypingTarget(t: Element | EventTarget | null) {
   return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable === true);
 }
 
-/** 단축키 도움말을 여는 키: F1 또는 '?' */
+/** 도움말을 여는 키: F1 또는 '?' */
 export function isHelpKey(e: KeyboardEvent) {
   return e.key === "F1" || (e.key === "?" && !isTypingTarget(e.target));
 }

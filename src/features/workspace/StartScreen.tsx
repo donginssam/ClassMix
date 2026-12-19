@@ -1,10 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CircleAlert, Clock3, FilePlus2, FileText, FileWarning, FolderOpen, Keyboard, Settings, X } from "lucide-react";
+import {
+  CircleAlert,
+  Clock3,
+  FilePlus2,
+  FileText,
+  FileWarning,
+  FolderOpen,
+  HelpCircle,
+  Settings,
+  X,
+} from "lucide-react";
 import { TitleBar } from "@/app/TitleBar";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { HelpDialog } from "@/features/help/HelpDialog";
 import { registerAssociation, SettingsDialog, useAssociationStatus } from "@/features/settings/SettingsDialog";
-import { ShortcutsDialog } from "@/features/settings/ShortcutsDialog";
 import { api, type RecentFile } from "@/lib/api";
 import { appDescription, classMixIcon } from "@/lib/brand";
 import { openWorkFilePath, openWorkFileWithDialog } from "@/lib/fileActions";
@@ -53,7 +63,7 @@ export function StartScreen({ onCreate }: { onCreate: () => void }) {
 
   const hovering = useFileDrop("mix", (path) => run(() => openWorkFilePath(path)));
 
-  // 단축키: Ctrl+N 새로 만들기, Ctrl+O 열기, F1/? 단축키 목록
+  // 단축키: Ctrl+N 새로 만들기, Ctrl+O 열기, F1/? 도움말
   const dialogOpen = settingsOpen || helpOpen;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -80,11 +90,12 @@ export function StartScreen({ onCreate }: { onCreate: () => void }) {
       <TitleBar className="absolute inset-x-0 top-0 z-10 justify-end gap-1 pr-4">
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button variant="ghost" size="icon-sm" aria-label="단축키" onClick={() => setHelpOpen(true)}>
-              <Keyboard />
+            <Button variant="ghost" size="sm" onClick={() => setHelpOpen(true)}>
+              <HelpCircle data-icon="inline-start" />
+              사용법
             </Button>
           </TooltipTrigger>
-          <TooltipContent>단축키 (F1)</TooltipContent>
+          <TooltipContent>도움말 (F1)</TooltipContent>
         </Tooltip>
         <Tooltip>
           <TooltipTrigger asChild>
@@ -102,7 +113,7 @@ export function StartScreen({ onCreate }: { onCreate: () => void }) {
           if (!o) assoc.reload();
         }}
       />
-      <ShortcutsDialog open={helpOpen} onOpenChange={setHelpOpen} />
+      <HelpDialog open={helpOpen} onOpenChange={setHelpOpen} />
       <main
         className={cn(
           "grid flex-1 place-items-center px-[clamp(1.25rem,5vw,4rem)] pt-16 pb-10",

@@ -25,13 +25,13 @@ function stamp(d = new Date()) {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
 }
 
-/** `{작업 파일명}_나이스업로드_{YYYYMMDD-HHmm}.xlsx`, 작업 파일과 같은 폴더. 합치면 두 파일명을 잇는다. */
+/** `{작업 파일명}_{다른 작업 파일명}_나이스업로드_{YYYYMMDD-HHmm}.xlsx`, 작업 파일과 같은 폴더. 합치면 두 파일명을 잇는다. */
 export function defaultExportPath(ws: WorkspaceInfo, mergePath?: string): string {
   const sep = ws.path.includes("\\") ? "\\" : "/";
   const dir = ws.path.slice(0, ws.path.lastIndexOf(sep) + 1);
   const base = [ws.fileName, ...(mergePath ? [fileNameOf(mergePath)] : [])]
     .map((name) => name.replace(/\.mix$/i, ""))
-    .join("+");
+    .join("_");
   return `${dir}${base}_나이스업로드_${stamp()}.xlsx`;
 }
 

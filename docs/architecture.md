@@ -80,7 +80,8 @@ ClassMix/
 │  │  ├─ constraints/                # 분리 규칙, 학생 선택, 쌍둥이 후보 검토
 │  │  ├─ security/                   # 잠금 해제 화면, 비밀번호 설정·변경·해제
 │  │  ├─ export/                     # 내보내기 검증·저장
-│  │  └─ settings/                   # 설정 및 정보, 단축키 목록
+│  │  ├─ help/                       # 도움말 창, 화면 따라가기, 단축키 목록
+│  │  └─ settings/                   # 설정 및 정보
 │  ├─ domain/                        # 순수 로직(테스트 대상)
 │  │  ├─ normalize.ts                # 이름/숫자 정규화, 로마자 감지
 │  │  ├─ pdfExtract.ts, pdfTable.ts  # pdf.js 텍스트 → 행/열 복원
