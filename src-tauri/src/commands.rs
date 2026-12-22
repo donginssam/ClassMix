@@ -221,14 +221,15 @@ pub async fn source_grades(state: State<'_, AppState>) -> AppResult<Vec<GradeCou
     transfer::source_grades(&state)
 }
 
-/// 고른 작업 파일을 지금 파일과 합칠 수 있는지 확인한다. 아무것도 저장하지 않는다.
+/// 고른 작업 파일을 지금 파일과 합칠 수 있는지 확인한다. 확인 요청 한 번에만 변환 동의를 적용한다.
 #[tauri::command]
 pub async fn check_merge_file(
     state: State<'_, AppState>,
     session_id: u64,
     file: MergeFile,
+    upgrade: bool,
 ) -> AppResult<Vec<GradeCount>> {
-    transfer::check_merge(&state, session_id, &file)
+    transfer::check_merge(&state, session_id, &file, upgrade)
 }
 
 #[tauri::command]

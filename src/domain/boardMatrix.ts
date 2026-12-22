@@ -47,13 +47,18 @@ export function buildBoardMatrix(classCount: number, students: readonly Student[
 
 /**
  * 반마다 기준성적이 높은 학생부터 세운다. 보기만 바꾸며 번호는 그대로다.
- * 성적이 없는 학생은 뒤에 번호순으로 두고, 빈 번호는 넣지 않는다.
+ * 성적이 없는 학생은 뒤에 번호순으로, 전출 예정 학생은 성적과 상관없이 맨 뒤에 둔다. 빈 번호는 넣지 않는다.
  */
 export function buildScoreMatrix(classCount: number, students: readonly Student[]) {
   const classes = Array.from({ length: classCount }, (_, i) => {
     const members = students
       .filter((s) => s.curClass === i + 1)
-      .sort((a, b) => (b.baseScore ?? -Infinity) - (a.baseScore ?? -Infinity) || a.curNumber - b.curNumber);
+      .sort(
+        (a, b) =>
+          Number(a.transferOut) - Number(b.transferOut) ||
+          (b.baseScore ?? -Infinity) - (a.baseScore ?? -Infinity) ||
+          a.curNumber - b.curNumber,
+      );
     return {
       cls: i + 1,
       slotsByNumber: new Map<number, ClassSlot[]>(

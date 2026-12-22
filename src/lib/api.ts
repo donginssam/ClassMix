@@ -54,8 +54,6 @@ export type CreatedFile = { report: ImportReport } & SaveResult;
 export interface MergeFile {
   path: string;
   password: string | null;
-  /** 이전 형식 파일을 새 형식으로 바꿔도 된다고 확인했는지 */
-  upgrade: boolean;
 }
 
 export interface OpenResult {
@@ -325,7 +323,8 @@ export const api = {
   resolveTwinCandidates: (sessionId: number, register: number[][], dismiss: number[][]) =>
     invoke<void>("resolve_twin_candidates", { sessionId, register, dismiss }),
   sourceGrades: () => invoke<GradeCount[]>("source_grades"),
-  checkMergeFile: (sessionId: number, file: MergeFile) => invoke<GradeCount[]>("check_merge_file", { sessionId, file }),
+  checkMergeFile: (sessionId: number, file: MergeFile, upgrade: boolean) =>
+    invoke<GradeCount[]>("check_merge_file", { sessionId, file, upgrade }),
   exportXlsx: (sessionId: number, path: string, merge: MergeFile | null) =>
     invoke<ExportReport>("export_xlsx", { sessionId, path, merge }),
   unlockWorkFile: (sessionId: number, password: string) =>

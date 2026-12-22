@@ -208,9 +208,10 @@ pub(super) fn create_workspace_with(
 /// `upgrade`: 이전 형식 파일을 새 형식으로 바꿔도 된다고 사용자가 확인했는지
 pub(crate) fn open(state: &AppState, path: &Path, upgrade: bool) -> AppResult<OpenResult> {
     // 새 파일을 먼저 열어 본 뒤에 지금 파일을 닫는다(ClassMix 파일이 아니거나 못 열면 지금 파일을 그대로 둔다).
-    let (conn, outcome) = db::open_with_upgrade(path, upgrade)?;
-    let wf = WorkFile::new(path.to_path_buf(), conn, outcome.read_only)?;
-    let workspace = workspace_info(&wf)?;
+    let mut guard = state.lock_file()?;
+    let (conn, plan) = db::inspect(path)?;
+    let wf = WorkFile::new(path.to_path_buf(), conn, plan.read_only())?;
+    let (outcome, workspace) = plan.finish(&wf.conn, upgrade, || workspace_info(&wf))?;
     let mut warnings = Vec::new();
     if outcome.newer_version {
         warnings.push("더 새로운 버전의 ClassMix로 저장된 파일이라 읽기 전용으로 열었습니다. 앱을 업데이트해 주세요.".into());
@@ -221,7 +222,7 @@ pub(crate) fn open(state: &AppState, path: &Path, upgrade: bool) -> AppResult<Op
             b.display()
         ));
     }
-    *state.lock_file()? = Some(wf);
+    *guard = Some(wf);
     Ok(OpenResult {
         workspace,
         warnings,

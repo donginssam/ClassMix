@@ -125,7 +125,7 @@ ClassMix/
 ├─ tests/fixtures/                   # 더미 sample.xlsx / sample.pdf / 기대 결과 JSON
 └─ .github/workflows/
    ├─ CI.yml                         # main 푸시·PR 테스트
-   └─ build.yml                      # 새 v* 태그의 배포물 및 Release 초안
+   └─ release.yml                    # 새 v* 태그의 배포물 및 Release 초안
 ```
 
 > Rust 모듈은 기능별 평평한 파일로 두되, 열린 파일의 상태를 다루는 코드만 `workspace/`로 묶었다. `AppState`의 필드는 이 모듈 안에서만 접근할 수 있어, 커맨드가 세션 검사를 건너뛰고 연결을 직접 쓸 수 없다.
@@ -244,7 +244,7 @@ ClassMix/
 
 `.github/workflows/CI.yml`은 `main` 푸시와 PR에서 Vitest, Clippy, `cargo test`를 Windows·macOS에서 실행한다. `main` 푸시는 푸시된 커밋을 검사하고, 같은 저장소·포크 PR은 GitHub가 만든 병합 커밋을 검사한다. 같은 ref와 이벤트의 새 CI 실행이 들어오면 기존 실행을 취소한다.
 
-`v*` 태그의 푸시는 `.github/workflows/build.yml`에서 CI를 호출한다. 태그가 새로 생성됐고 Windows·macOS 테스트가 모두 통과하면 배포물을 빌드한다. 릴리스 실행은 태그별로 묶고, CI와 다른 그룹 이름을 사용한다.
+새 `v*` 태그를 푸시하면 `.github/workflows/release.yml`에서 태그와 같은 커밋 SHA의 `main` 푸시 CI를 조회한다. 해당 CI가 없으면 바로 빌드한다. 대기 중이거나 실행 중인 CI가 있으면 15초마다 확인하고, 모두 종료되면 실행 번호가 가장 큰 CI의 결과를 확인한다. 성공한 경우에만 두 플랫폼 빌드를 시작한다. 릴리스 실행은 태그별로 묶고, CI와 다른 그룹 이름을 사용한다.
 
 - **windows portable exe**: 아이콘 생성(`pnpm icons`) → `pnpm build:win` → `dumpbin /dependents`로 VCRUNTIME 의존 여부 검사 → `ClassMix-windows-x64` 아티팩트
 - **macos universal dmg**: `ClassMix-macos-universal` 아티팩트

@@ -82,7 +82,9 @@ pnpm tauri dev
 | `pnpm build:win`                    | Windows 포터블 exe 빌드(`tauri build --no-bundle`)                                                                                                                                            |
 | `pnpm tauri build`                  | 플랫폼별 배포물 빌드(macOS `.dmg` 등)                                                                                                                                                         |
 
-`main`에 푸시하거나 PR을 열고 업데이트하면 Windows·macOS 테스트를 실행합니다. `main`에 푸시한 커밋과 같은 저장소·포크 PR의 병합 커밋을 검사합니다. `v*` 태그의 CI는 `.github/workflows/build.yml`에서 호출합니다. 새 `v*` 태그가 테스트를 통과하면 포터블 exe와 유니버설 dmg를 만들어 Release 초안에 첨부합니다.
+`main`에 푸시하거나 PR을 열고 업데이트하면 Windows·macOS 테스트를 실행합니다. `main`에 푸시한 커밋과 같은 저장소·포크 PR의 병합 커밋을 검사합니다.
+
+새 `v*` 태그를 푸시하면 포터블 exe와 유니버설 dmg를 만들어 Release 초안에 첨부합니다. 같은 커밋의 `main` CI가 없으면 바로 빌드합니다. CI가 있으면 종료까지 기다리고 최신 실행이 성공한 경우에만 빌드합니다.
 
 ### 구조
 

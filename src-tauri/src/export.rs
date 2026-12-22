@@ -145,10 +145,14 @@ fn read_part<T>(
     codec: Codec,
     more: impl FnOnce(&Connection) -> AppResult<T>,
 ) -> AppResult<(Vec<Seat>, T)> {
-    let snapshot = conn.unchecked_transaction()?;
-    let seats = load_seats(&snapshot, codec)?;
-    check_blocking(&snapshot, &seats)?;
-    let more = more(&snapshot)?;
+    // 병합 검사 중에는 변환 트랜잭션이 이미 같은 시점의 자료를 보장한다.
+    let _snapshot = conn
+        .is_autocommit()
+        .then(|| conn.unchecked_transaction())
+        .transpose()?;
+    let seats = load_seats(conn, codec)?;
+    check_blocking(conn, &seats)?;
+    let more = more(conn)?;
     Ok((seats, more))
     // 읽기만 했으므로 되돌리며 닫는다.
 }

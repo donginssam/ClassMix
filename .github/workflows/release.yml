@@ -2,7 +2,7 @@
 # - Windows: 설치 프로그램 없는 포터블 단일 exe (ClassMix_{버전}_x64.exe)
 # - macOS: 유니버설 .dmg
 # 태그(v*)를 올리면 GitHub Release 초안을 만들고 배포물을 붙인다.
-name: build
+name: release
 
 on:
   push:
@@ -16,13 +16,46 @@ permissions:
   contents: read
 
 jobs:
-  ci:
-    uses: ./.github/workflows/CI.yml
+  wait-for-ci:
+    name: Wait for main CI
+    if: github.event.created
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - name: 같은 커밋의 main CI가 끝날 때까지 대기
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          while true; do
+            runs=$(gh api --paginate --slurp --method GET \
+              "repos/$GITHUB_REPOSITORY/actions/workflows/CI.yml/runs" \
+              -f branch=main -f event=push -f head_sha="$GITHUB_SHA" -F per_page=100)
+            active_runs=$(jq -r '.[].workflow_runs[] | select(.status != "completed") | .html_url' <<< "$runs")
+            if [[ -z "$active_runs" ]]; then
+              break
+            fi
+            echo "$active_runs"
+            sleep 15
+          done
+
+          latest=$(jq -c '[.[].workflow_runs[]] | max_by(.run_number)' <<< "$runs")
+          if [[ "$latest" == null ]]; then
+            echo "같은 커밋의 main CI가 없어 빌드를 시작합니다."
+            exit 0
+          fi
+
+          conclusion=$(jq -r '.conclusion' <<< "$latest")
+          if [[ "$conclusion" != success ]]; then
+            url=$(jq -r '.html_url' <<< "$latest")
+            echo "::error::main CI 결과가 ${conclusion}이므로 릴리스를 중단합니다. $url"
+            exit 1
+          fi
 
   windows-exe:
     name: windows portable exe
-    needs: ci
-    if: github.event.created
+    needs: wait-for-ci
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -70,8 +103,7 @@ jobs:
 
   macos-dmg:
     name: macos universal dmg
-    needs: ci
-    if: github.event.created
+    needs: wait-for-ci
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7

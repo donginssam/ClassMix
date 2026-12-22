@@ -1,13 +1,12 @@
 //! XLSX와 PDF 미리보기, 매핑 및 학년 병합 내보내기.
-use super::AppState;
-use crate::crypto::{self, Cipher, Codec};
+use super::{AppState, WorkFile, snapshot::workspace_info};
+use crate::crypto;
 use crate::error::{AppError, AppResult};
 use crate::export::{self, ExportReport};
 use crate::paths::{ensure_extension, file_name, has_extension, read_document};
 use crate::roster::{self, PdfApplyReport, PdfLink, PdfRowInput};
 use crate::xlsx_import::{GradeCount, GradeOption};
 use crate::{db, xlsx_import};
-use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -92,31 +91,34 @@ pub(crate) fn apply_pdf_mapping(
 pub struct MergeFile {
     pub(super) path: String,
     pub(super) password: Option<String>,
-    /// 이전 형식 파일을 새 형식으로 바꿔도 된다고 확인했는지
-    #[serde(default)]
-    pub(super) upgrade: bool,
 }
 
-/// 합칠 작업 파일을 연다. 지금 파일을 바꾸지 않고, 암호가 걸려 있으면 비밀번호가 필요하다(없으면 `Locked`).
-fn open_merge_file(
+/// 세션 잠금을 유지한 채 암호와 병합 가능 여부까지 확인한 뒤에만 변환한다.
+pub(super) fn with_merge_file<T>(
     state: &AppState,
     session_id: u64,
     file: &MergeFile,
-) -> AppResult<(Connection, Option<Cipher>)> {
-    let path = Path::new(&file.path);
+    upgrade: bool,
+    check: impl FnOnce(&WorkFile, &WorkFile) -> AppResult<T>,
+) -> AppResult<T> {
     state.with_session(session_id, |wf| {
+        let path = Path::new(&file.path);
         wf.ensure_not_current(
             path,
             "지금 열려 있는 작업 파일입니다. 다른 학년 파일을 골라 주세요.",
-        )
-    })?;
-    let (conn, _) = db::open_with_upgrade(path, file.upgrade)?;
-    let cipher = match (crypto::header(&conn)?, file.password.as_deref()) {
-        (None, _) => None,
-        (Some(_), None) => return Err(AppError::Locked),
-        (Some(header), Some(password)) => Some(crypto::unlock(&header, password)?),
-    };
-    Ok((conn, cipher))
+        )?;
+        let (conn, plan) = db::inspect(path)?;
+        let mut other = WorkFile::new(path.to_path_buf(), conn, plan.read_only())?;
+        if let Some(header) = crypto::header(&other.conn)? {
+            let password = file.password.as_deref().ok_or(AppError::Locked)?;
+            other.cipher = Some(crypto::unlock(&header, password)?);
+        }
+        let (_, result) = plan.finish(&other.conn, upgrade, || {
+            workspace_info(&other)?;
+            check(wf, &other)
+        })?;
+        Ok(result)
+    })
 }
 
 /// 열린 작업 파일의 원본 XLSX에 든 진급학년과 학생 수
@@ -128,10 +130,10 @@ pub(crate) fn check_merge(
     state: &AppState,
     session_id: u64,
     file: &MergeFile,
+    upgrade: bool,
 ) -> AppResult<Vec<GradeCount>> {
-    let (conn, cipher) = open_merge_file(state, session_id, file)?;
-    state.with_session(session_id, |wf| {
-        export::check_merge(&wf.conn, codec!(wf), (&conn, Codec(cipher.as_ref())))
+    with_merge_file(state, session_id, file, upgrade, |wf, other| {
+        export::check_merge(&wf.conn, codec!(wf), (&other.conn, codec!(other)))
     })
 }
 
@@ -142,14 +144,15 @@ pub(crate) fn export_xlsx(
     merge: Option<MergeFile>,
 ) -> AppResult<ExportReport> {
     let target = ensure_extension(&path, "xlsx");
-    let other = merge
-        .map(|file| open_merge_file(state, session_id, &file))
-        .transpose()?;
-    state.with_session(session_id, |wf| {
+    let export = |wf: &WorkFile, other: Option<&WorkFile>| {
         wf.ensure_not_current(&target, "작업 파일 자리에 저장할 수 없습니다.")?;
-        let other = other
-            .as_ref()
-            .map(|(conn, cipher)| (conn, Codec(cipher.as_ref())));
-        export::export_xlsx(&wf.conn, codec!(wf), other, &target)
-    })
+        let part = other.map(|other| (&other.conn, codec!(other)));
+        export::export_xlsx(&wf.conn, codec!(wf), part, &target)
+    };
+    match merge {
+        Some(file) => with_merge_file(state, session_id, &file, false, |wf, other| {
+            export(wf, Some(other))
+        }),
+        None => state.with_session(session_id, |wf| export(wf, None)),
+    }
 }

@@ -195,12 +195,70 @@ pub fn backup_path_for(path: &Path) -> PathBuf {
 
 /// 기존 작업 파일을 연다. 이전 형식 파일은 바꾸지 않고 `NeedsUpgrade`로 거절한다.
 pub fn open_existing(path: &Path) -> AppResult<(Connection, OpenOutcome)> {
-    open_with_upgrade(path, false)
+    let (conn, plan) = inspect(path)?;
+    let (outcome, ()) = plan.finish(&conn, false, || Ok(()))?;
+    Ok((conn, outcome))
 }
 
-/// 기존 작업 파일을 연다. ClassMix 파일이 아니면 거절하고, 앱보다 새 버전이면 읽기 전용으로 연다.
-/// 이전 버전이면 `upgrade`(사용자가 확인함)일 때만 백업 후 마이그레이션한다.
-pub fn open_with_upgrade(path: &Path, upgrade: bool) -> AppResult<(Connection, OpenOutcome)> {
+/// 검사한 연결에서만 사용한다. 이전 형식은 사용자 확인과 호출자의 검증이 끝나야 커밋한다.
+pub(crate) struct OpenPlan<'a> {
+    path: &'a Path,
+    version: i32,
+    revision: i64,
+}
+
+impl OpenPlan<'_> {
+    pub fn read_only(&self) -> bool {
+        self.version > SCHEMA_VERSION
+    }
+
+    pub fn finish<T>(
+        self,
+        conn: &Connection,
+        upgrade: bool,
+        check: impl FnOnce() -> AppResult<T>,
+    ) -> AppResult<(OpenOutcome, T)> {
+        let mut outcome = OpenOutcome {
+            read_only: self.read_only(),
+            newer_version: self.read_only(),
+            ..Default::default()
+        };
+        if self.read_only() {
+            return Ok((outcome, check()?));
+        }
+        if self.version < SCHEMA_VERSION && !upgrade {
+            return Err(AppError::NeedsUpgrade);
+        }
+        configure(conn)?;
+        if self.version == SCHEMA_VERSION {
+            clear_open_marker(conn)?;
+            return Ok((outcome, check()?));
+        }
+
+        // VACUUM INTO는 트랜잭션 밖에서만 가능하다. 검사 이후 다른 연결이 썼으면 중단한다.
+        let backup = backup_path_for(self.path);
+        let staged = stage_backup(conn, &backup)?;
+        let tx = write_tx(conn)?;
+        if data_version(&tx)? != self.revision
+            || read_header(&tx)? != (APPLICATION_ID, self.version)
+        {
+            return Err(AppError::InvalidInput(
+                "작업 파일이 변경되었습니다. 다시 열어 주세요.".into(),
+            ));
+        }
+        migrate(&tx, self.version)?;
+        validate_schema(&tx)?;
+        clear_open_marker(&tx)?;
+        let checked = check()?;
+        // 백업을 먼저 보존한다. 커밋 실패 시에도 이 사본은 유효하다.
+        staged.publish()?;
+        tx.commit()?;
+        outcome.backup_path = Some(backup);
+        Ok((outcome, checked))
+    }
+}
+
+pub(crate) fn inspect(path: &Path) -> AppResult<(Connection, OpenPlan<'_>)> {
     if !path.is_file() {
         return Err(AppError::Other(format!(
             "파일을 찾을 수 없습니다: {}",
@@ -209,11 +267,16 @@ pub fn open_with_upgrade(path: &Path, upgrade: bool) -> AppResult<(Connection, O
     }
     ensure_local_volume(path)?;
     let conn = open_connection(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let revision = data_version(&conn).map_err(|_| AppError::NotClassMixFile)?;
     let (app_id, version) = read_header(&conn)?;
     if app_id != APPLICATION_ID || version < 1 {
         return Err(AppError::NotClassMixFile);
     }
-    let mut outcome = OpenOutcome::default();
+    let plan = OpenPlan {
+        path,
+        version,
+        revision,
+    };
     if version > SCHEMA_VERSION {
         drop(conn);
         let conn = open_connection(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -224,43 +287,29 @@ pub fn open_with_upgrade(path: &Path, upgrade: bool) -> AppResult<(Connection, O
             AppError::InvalidInput("이 작업 파일을 열려면 ClassMix를 업데이트해 주세요.".into())
         })?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        outcome.read_only = true;
-        outcome.newer_version = true;
-        return Ok((conn, outcome));
+        return Ok((conn, plan));
     }
-
-    // 이전 버전 파일은 그 버전의 스키마로 검사한 뒤 마이그레이션하고, 결과를 현재 스키마로 다시 검사한다.
     validate_schema_at(&conn, version)?;
-    if version < SCHEMA_VERSION && !upgrade {
-        return Err(AppError::NeedsUpgrade);
-    }
-    configure(&conn)?;
-    if version < SCHEMA_VERSION {
-        let backup = backup_path_for(path);
-        backup_into(&conn, &backup)?;
-        outcome.backup_path = Some(backup);
-        migrate(&conn, version)?;
-        validate_schema(&conn)?;
-    }
+    Ok((conn, plan))
+}
+
+fn clear_open_marker(conn: &Connection) -> AppResult<()> {
     // 예전 버전이 남긴 열림 표시(PC 이름)를 지운다. 값이 있을 때만 써서, 열기만으로 파일이 바뀌지 않게 한다.
     conn.execute(
         "UPDATE meta SET opened_by = NULL, opened_at = NULL \
          WHERE id = 1 AND (opened_by IS NOT NULL OR opened_at IS NOT NULL)",
         [],
     )?;
-    Ok((conn, outcome))
+    Ok(())
 }
 
-fn migrate(conn: &Connection, from: i32) -> AppResult<()> {
+fn migrate(tx: &Transaction<'_>, from: i32) -> AppResult<()> {
     for v in from..SCHEMA_VERSION {
         let sql = MIGRATIONS.get((v - 1) as usize).ok_or_else(|| {
             AppError::Other(format!("v{v} → v{} 마이그레이션이 없습니다.", v + 1))
         })?;
-        // 단계마다 한 트랜잭션: 실패하면(커밋 전 drop) 그 단계는 통째로 되돌아간다.
-        let tx = write_tx(conn)?;
         tx.execute_batch(sql)?;
         tx.pragma_update(None, "user_version", v + 1)?;
-        tx.commit()?;
     }
     Ok(())
 }
@@ -324,7 +373,7 @@ pub fn stage_copy(conn: &Connection, target: &Path) -> AppResult<StagedFile> {
 /// 마이그레이션 전 백업 사본. 이전 버전 그대로(앱 ID·스키마 버전 포함) 남겨야 하므로 스키마를 검사하거나
 /// 고치지 않고, 파일 식별 값(application_id·user_version)이 원본과 같은지만 확인한다. 다 만든 뒤 바꿔 넣으므로 실패해도 반쪽 사본이 남지 않는다.
 /// 원본을 다른 핸들로 열어 복사하지 않는다(유닉스에서 그 핸들을 닫으면 SQLite의 잠금이 풀린다, `FileId` 참고).
-fn backup_into(conn: &Connection, target: &Path) -> AppResult<()> {
+fn stage_backup(conn: &Connection, target: &Path) -> AppResult<StagedFile> {
     let header = read_header(conn)?;
     stage_vacuum(conn, target, |copy| {
         if read_header(copy)? != header {
@@ -333,8 +382,7 @@ fn backup_into(conn: &Connection, target: &Path) -> AppResult<()> {
             ));
         }
         Ok(())
-    })?
-    .publish()
+    })
 }
 
 /// 사본을 검증한 뒤 반환한다. 최종 교체는 호출자가 맡는다.
@@ -466,7 +514,8 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert_eq!(only_files(dir.path()), ["작업.mix"]);
 
-        let (conn, outcome) = open_with_upgrade(&path, true).unwrap();
+        let (conn, plan) = inspect(&path).unwrap();
+        let (outcome, ()) = plan.finish(&conn, true, || Ok(())).unwrap();
         assert!(!outcome.read_only);
         let row: (String, i64, i64, bool) = conn
             .query_row(
@@ -483,6 +532,83 @@ mod tests {
         drop(conn);
         // 한 번 올린 파일은 다시 백업하지 않는다.
         assert!(open_existing(&path).unwrap().1.backup_path.is_none());
+    }
+
+    #[test]
+    fn migration_rolls_back_schema_version_and_marker_on_late_errors() {
+        for fail_publish in [false, true] {
+            let dir = tmp();
+            let path = dir.path().join("old.mix");
+            create_v1(&path)
+                .execute_batch("UPDATE meta SET opened_by='PC'")
+                .unwrap();
+            let before = std::fs::read(&path).unwrap();
+            let (conn, plan) = inspect(&path).unwrap();
+            let backup = backup_path_for(&path);
+            let result = plan.finish(&conn, true, || {
+                assert_eq!(read_header(&conn)?.1, SCHEMA_VERSION);
+                assert!(
+                    conn.query_row("SELECT opened_by IS NULL FROM meta", [], |r| r
+                        .get::<_, bool>(0))?
+                );
+                if fail_publish {
+                    // 백업 이름을 미리 디렉터리로 차지해 최종 이름 변경을 실패시킨다.
+                    std::fs::create_dir(&backup).unwrap();
+                } else {
+                    conn.execute_batch("SELECT missing_column FROM student")?;
+                }
+                Ok(())
+            });
+            assert!(result.is_err());
+            assert_eq!(backup.is_dir(), fail_publish);
+            assert!(!backup.is_file());
+            assert_eq!(read_header(&conn).unwrap().1, 1);
+            validate_schema_at(&conn, 1).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn migration_commit_failure_leaves_original_and_valid_backup() {
+        let dir = tmp();
+        let path = dir.path().join("old.mix");
+        let reader = create_v1(&path);
+        let before = std::fs::read(&path).unwrap();
+        let (conn, plan) = inspect(&path).unwrap();
+        let result = plan.finish(&conn, true, || {
+            // 별도 연결의 읽기 잠금으로 COMMIT에 필요한 배타 잠금을 막는다.
+            reader.execute_batch("BEGIN; SELECT * FROM meta;")?;
+            conn.busy_timeout(std::time::Duration::ZERO)?;
+            Ok(())
+        });
+        assert!(
+            matches!(result, Err(AppError::Db(e)) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy))
+        );
+        reader.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        for db in [
+            &conn,
+            &Connection::open(dir.path().join("old.bak.mix")).unwrap(),
+        ] {
+            assert_eq!(read_header(db).unwrap().1, 1);
+            validate_schema_at(db, 1).unwrap();
+        }
+    }
+
+    #[test]
+    fn migration_rejects_a_concurrent_write_after_inspection() {
+        let dir = tmp();
+        let path = dir.path().join("old.mix");
+        drop(create_v1(&path));
+        let (conn, plan) = inspect(&path).unwrap();
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("UPDATE meta SET title='changed'")
+            .unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(plan.finish(&conn, true, || Ok(())).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(only_files(dir.path()), ["old.mix"]);
     }
 
     #[test]
@@ -710,12 +836,12 @@ mod tests {
         std::fs::write(&target, "예전 백업").unwrap();
 
         src.execute_batch("BEGIN").unwrap(); // 트랜잭션 안에서는 VACUUM INTO가 실패한다
-        assert!(backup_into(&src, &target).is_err());
+        assert!(stage_backup(&src, &target).is_err());
         src.execute_batch("ROLLBACK").unwrap();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "예전 백업");
         assert_eq!(only_files(dir.path()), ["원본.bak.mix", "원본.mix"]);
 
-        backup_into(&src, &target).unwrap();
+        stage_backup(&src, &target).unwrap().publish().unwrap();
         let copy = Connection::open(&target).unwrap();
         assert_eq!(read_header(&copy).unwrap(), (APPLICATION_ID, 7));
         let (title, by): (String, Option<String>) = copy

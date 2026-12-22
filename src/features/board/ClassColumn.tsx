@@ -366,7 +366,8 @@ const StudentCell = memo(function StudentCell({ s, issues, readOnly, ...rest }: 
         e.preventDefault();
         setMenu(true);
       }}
-      style={{ height: ROW_H }}
+      // 찾아갈 때 왼쪽에 붙은 번호 축이 이름을 가리지 않게
+      style={{ height: ROW_H, scrollMarginLeft: AXIS_W }}
       className={cn(
         "group flex shrink-0 cursor-pointer items-center gap-1.5 border-b pr-1 pl-2.5 tabular-nums outline-none select-none hover:bg-muted",
         moved && "bg-moved-soft hover:bg-moved-soft",

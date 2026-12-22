@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type RefObject } from "react";
+import { useMemo, useState, type RefObject } from "react";
 import { Search } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { nameKey } from "@/domain/normalize";
@@ -23,10 +23,13 @@ export function BoardSearch({ searchRef }: { searchRef: RefObject<HTMLInputEleme
   // 검색어가 바뀌면 커서는 첫 결과로 돌아간다.
   const [cursor, setCursor] = useState({ query: "", index: 0 });
   const matchIdx = cursor.query === query ? cursor.index : 0;
-  useEffect(() => {
-    setHighlight(matches.map((s) => s.id));
-    if (matches[0]) scrollToStudent(matches[0].id);
-  }, [matches, setHighlight]);
+  // 검색어를 고칠 때만 찾아간다. 검색어가 남은 채로 학생을 옮겨도 보던 자리를 지킨다.
+  const search = (next: string) => {
+    setQuery(next);
+    const found = findStudents(students, next);
+    setHighlight(found.map((s) => s.id));
+    if (found[0]) scrollToStudent(found[0].id);
+  };
   const nextMatch = () => {
     if (!matches.length) return;
     const i = (matchIdx + 1) % matches.length;
@@ -39,10 +42,10 @@ export function BoardSearch({ searchRef }: { searchRef: RefObject<HTMLInputEleme
       <Input
         ref={searchRef}
         value={query}
-        onChange={(e) => setQuery(e.target.value)}
+        onChange={(e) => search(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter" && !e.nativeEvent.isComposing) nextMatch();
-          if (e.key === "Escape") setQuery("");
+          if (e.key === "Escape") search("");
         }}
         placeholder={`이름 (${shortcut("F")})`}
         className="glass h-8 rounded-full pr-12 pl-8 shadow-none dark:bg-(--glass)"

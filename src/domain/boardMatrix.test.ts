@@ -82,3 +82,16 @@ it("skips the unused numbers before transferring students", () => {
   );
   expect(rows.map((r) => r.number)).toEqual([1, 2, 3, 51]);
 });
+
+it("puts transferring students after everyone else in score order", () => {
+  const s = (name: string, curNumber: number, baseScore: number | null, transferOut = false) =>
+    student({ name, curClass: 1, curNumber, baseScore, transferOut });
+  const { classes } = buildScoreMatrix(1, [
+    s("전출낮음", 50, 100, true),
+    s("전출높음", 51, 900, true),
+    s("없음", 1, null),
+    s("보통", 2, 500),
+  ]);
+  const names = [...classes[0].slotsByNumber.values()].map(([x]) => x.kind === "student" && x.student.nameNorm);
+  expect(names).toEqual(["보통", "없음", "전출높음", "전출낮음"]);
+});

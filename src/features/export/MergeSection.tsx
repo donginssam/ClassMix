@@ -39,20 +39,20 @@ export function MergeSection({
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
 
-  const check = async (file: MergeFile) => {
+  const check = async (file: MergeFile, upgrade = false) => {
     onBusyChange(true);
     setError(null);
     try {
-      const grades = await api.checkMergeFile(sessionId, file);
+      const grades = await api.checkMergeFile(sessionId, file, upgrade);
       onChange({ file, grades });
       setLockedPath(null);
       setPassword("");
     } catch (e) {
       const code = errorCode(e);
       if (code === "locked") setLockedPath(file.path);
-      else if (code === "needs_upgrade") {
+      else if (!upgrade && code === "needs_upgrade") {
         setLockedPath(null);
-        if (await confirmUpgrade(file.path)) await check({ ...file, upgrade: true });
+        if (await confirmUpgrade(file.path)) await check(file, true);
       } else {
         if (code !== "wrong_password") setLockedPath(null);
         setError(errorMessage(e));
@@ -71,7 +71,7 @@ export function MergeSection({
     });
     if (!path) return;
     setPassword("");
-    await check({ path, password: null, upgrade: false });
+    await check({ path, password: null });
   };
 
   return (
@@ -128,7 +128,7 @@ export function MergeSection({
           className="flex flex-col gap-1.5"
           onSubmit={(e) => {
             e.preventDefault();
-            if (password && !disabled) void check({ path: lockedPath, password, upgrade: false });
+            if (password && !disabled) void check({ path: lockedPath, password });
           }}
         >
           <Label htmlFor="merge-password">{fileNameOf(lockedPath)} 비밀번호</Label>

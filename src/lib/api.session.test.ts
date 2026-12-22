@@ -42,3 +42,15 @@ for (const [command, run] of Object.entries(commands)) {
     expect(invoke).toHaveBeenCalledWith(command, expect.objectContaining({ sessionId }));
   });
 }
+
+test("병합 변환 동의는 해당 검사 요청에만 전달하고 내보내기에 재사용하지 않는다", async () => {
+  invoke.mockClear();
+  const file = { path: "이전.mix", password: null };
+  await api.checkMergeFile(sessionId, file, true);
+  await api.exportXlsx(sessionId, "결과.xlsx", file);
+  const expected = { path: "이전.mix", password: null };
+  expect(invoke.mock.calls).toEqual([
+    ["check_merge_file", { sessionId, file: expected, upgrade: true }],
+    ["export_xlsx", { sessionId, path: "결과.xlsx", merge: expected }],
+  ]);
+});
