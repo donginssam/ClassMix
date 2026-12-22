@@ -11,6 +11,7 @@ import {
   currentSlots,
   isHangulOnly,
   numberSlots,
+  numberTransfers,
   setStudentNumber,
   sortKeyOf,
   sortedSlots,
@@ -34,10 +35,12 @@ interface Next {
   gaps: Map<number, GapLike[]>;
   numbering: Map<number, Numbering>;
   readings: Map<number, string | null>;
+  /** 학생 id → 전출 예정 여부(바뀐 학생만) */
+  transfers: Map<number, boolean>;
 }
 
 function emptyNext(): Next {
-  return { seats: new Map(), gaps: new Map(), numbering: new Map(), readings: new Map() };
+  return { seats: new Map(), gaps: new Map(), numbering: new Map(), readings: new Map(), transfers: new Map() };
 }
 
 function toRow(g: Gap | GapLike): GapLike {
@@ -85,19 +88,26 @@ export function diff(board: BoardState, next: Next, action: ChangeAction, label:
     const from = cleanReading(byId.get(id)!.sortName);
     if (from !== to) readings.push({ studentId: id, from, to });
   }
-  return { action, label, students, gaps, numbering, readings };
+  const transfers: ChangeSet["transfers"] = [];
+  for (const [id, to] of next.transfers) {
+    const from = byId.get(id)!.transferOut;
+    if (from !== to) transfers.push({ studentId: id, from, to });
+  }
+  return { action, label, students, gaps, numbering, readings, transfers };
 }
 
 export function isEmptyChange(cs: ChangeSet): boolean {
-  return cs.students.length + cs.gaps.length + cs.numbering.length + cs.readings.length === 0;
+  return ![cs.students, cs.gaps, cs.numbering, cs.readings, cs.transfers].some((list) => list.length);
 }
 
 /**
  * 반 하나를 가나다순으로 재정렬해 next에 기록한다.
- * @param members 재정렬 후 이 반에 들어갈 학생(한글 표기 변경 반영된 값)
+ * @param members 재정렬 후 이 반에 들어갈 학생(한글 표기·전출 예정 변경 반영된 값)
  */
 function resortInto(next: Next, cls: number, members: Student[], gaps: GapLike[]) {
-  keepOrderInto(next, cls, sortedSlots(members, gaps));
+  const staying = members.filter((s) => !s.transferOut);
+  const transfers = members.filter((s) => s.transferOut);
+  keepOrderInto(next, cls, sortedSlots(staying, gaps), transfers);
   next.numbering.set(cls, "sorted");
 }
 
@@ -109,14 +119,22 @@ function classGaps(board: Pick<BoardState, "gaps">, cls: number): GapLike[] {
   return board.gaps.filter((g) => g.class === cls).map(toRow);
 }
 
-function slotsOf(board: Pick<BoardState, "students" | "gaps">, cls: number): Slot<Student, GapLike>[] {
-  return currentSlots(classMembers(board, cls), classGaps(board, cls));
+function classTransfers(board: Pick<BoardState, "students">, cls: number): Student[] {
+  return classMembers(board, cls).filter((s) => s.transferOut);
 }
 
-/** 칸 목록을 그대로(순서 유지) 번호만 다시 매겨 next에 기록한다. */
-function keepOrderInto(next: Next, cls: number, slots: Slot<Student, GapLike>[]) {
+/** 반의 번호 순서. 따로 번호를 받는 전출 예정 학생은 넣지 않는다. */
+function slotsOf(board: Pick<BoardState, "students" | "gaps">, cls: number): Slot<Student, GapLike>[] {
+  return currentSlots(
+    classMembers(board, cls).filter((s) => !s.transferOut),
+    classGaps(board, cls),
+  );
+}
+
+/** 칸 목록을 그대로(순서 유지) 번호만 다시 매기고, 전출 예정 학생을 50번부터 붙여 next에 기록한다. */
+function keepOrderInto(next: Next, cls: number, slots: Slot<Student, GapLike>[], transfers: Student[]) {
   const { seats, gaps } = numberSlots(slots);
-  for (const [id, n] of seats) next.seats.set(id, { c: cls, n });
+  for (const [id, n] of [...seats, ...numberTransfers(transfers, slots.length)]) next.seats.set(id, { c: cls, n });
   next.gaps.set(cls, gaps.map(toRow));
 }
 
@@ -179,14 +197,17 @@ function newGap(anchorKey: string): GapLike {
   return { number: 0, anchorKey, plannedName: null, origin: "manual", createdAt: null };
 }
 
+const TRANSFER_NUMBER_FIXED = "전출 예정 학생의 번호는 자동으로 정해집니다. 바꾸려면 전출 예정을 먼저 취소해 주세요.";
+
 /** 번호 직접 수정(앞에 빈 번호를 넣어 밀거나, 앞의 빈 번호를 지워 당김) */
 export function setNumber(board: BoardState, studentId: number, newNumber: number): Result {
   const s = board.students.find((x) => x.id === studentId);
   if (!s) return { ok: false, error: "학생을 찾을 수 없습니다." };
+  if (s.transferOut) return { ok: false, error: TRANSFER_NUMBER_FIXED };
   const r = setStudentNumber(slotsOf(board, s.curClass), studentId, newNumber, newGap);
   if (!r.ok) return r;
   const next = emptyNext();
-  keepOrderInto(next, s.curClass, r.slots);
+  keepOrderInto(next, s.curClass, r.slots, classTransfers(board, s.curClass));
   const label = `${name(s)} ${s.curClass}반 ${s.curNumber}번 → ${newNumber}번`;
   return { ok: true, change: diff(board, next, "set_number", label) };
 }
@@ -199,6 +220,7 @@ export function setNumberPreview(
 ): string | null {
   const s = board.students.find((x) => x.id === studentId);
   if (!s) return null;
+  if (s.transferOut) return TRANSFER_NUMBER_FIXED;
   const r = setStudentNumber(slotsOf(board, s.curClass), studentId, newNumber, newGap);
   if (!r.ok) return r.error;
   if (r.delta === 0) return "번호가 그대로입니다.";
@@ -225,13 +247,31 @@ export function addGapBefore(board: BoardState, studentId: number): Result {
   };
 }
 
+/**
+ * 전출 예정으로 표시하거나 취소한다. 표시하면 50번부터 가나다순으로 따로 번호를 받고, 취소하면 가나다 자리로 돌아온다.
+ * 이동과 마찬가지로 그 반은 가나다순으로 재정렬한다(비는 번호가 남지 않게).
+ */
+export function setTransferOut(board: BoardState, studentId: number, transferOut: boolean): Result {
+  const s = board.students.find((x) => x.id === studentId);
+  if (!s) return { ok: false, error: "학생을 찾을 수 없습니다." };
+  const next = emptyNext();
+  if (s.transferOut !== transferOut) {
+    next.transfers.set(s.id, transferOut);
+    const members = classMembers(board, s.curClass).map((x) => (x.id === s.id ? { ...x, transferOut } : x));
+    resortInto(next, s.curClass, members, classGaps(board, s.curClass));
+  }
+  const to = next.seats.get(s.id)?.n ?? s.curNumber;
+  const label = `${s.curClass}반 ${name(s)} 전출 예정${transferOut ? "" : " 취소"} (${s.curNumber}번 → ${to}번)`;
+  return { ok: true, change: diff(board, next, "set_transfer", label) };
+}
+
 /** 빈 번호 지우기(뒤 칸이 1씩 당겨짐) */
 export function removeGap(board: BoardState, gapId: number): Result {
   const g = board.gaps.find((x) => x.id === gapId);
   if (!g) return { ok: false, error: "빈 번호를 찾을 수 없습니다." };
   const slots = slotsOf(board, g.class).filter((s) => !(s.kind === "gap" && s.gap.number === g.number));
   const next = emptyNext();
-  keepOrderInto(next, g.class, slots);
+  keepOrderInto(next, g.class, slots, classTransfers(board, g.class));
   return { ok: true, change: diff(board, next, "gap_remove", `${g.class}반 ${g.number}번 빈 번호 지우기`) };
 }
 
@@ -305,11 +345,14 @@ export function setReadings(
 
 /**
  * 나이스 기본 편성으로 되돌리기: 모든 학생을 원래 반·번호로, 모든 반을 '나이스 번호 그대로'로,
- * 빈 번호는 원래 결번만 남긴다(직접 만든 빈 번호는 지워짐). 한글 표기·메모는 그대로 둔다.
+ * 빈 번호는 원래 결번만 남긴다(직접 만든 빈 번호는 지워짐). 전출 예정 표시도 지운다. 한글 표기·메모는 그대로 둔다.
  */
 export function resetToOriginal(board: BoardState): Result {
   const next = emptyNext();
-  for (const s of board.students) next.seats.set(s.id, { c: s.origClass, n: s.origNumber });
+  for (const s of board.students) {
+    next.seats.set(s.id, { c: s.origClass, n: s.origNumber });
+    next.transfers.set(s.id, false);
+  }
   for (let cls = 1; cls <= board.classCount; cls++) {
     next.numbering.set(cls, "original");
     const members = board.students.filter((s) => s.origClass === cls).sort((a, b) => a.origNumber - b.origNumber);

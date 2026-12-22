@@ -9,6 +9,9 @@ pub enum AppError {
     NotClassMixFile,
     #[error("이 파일은 읽기 전용으로 열려 있어 바꿀 수 없습니다.")]
     ReadOnly,
+    /// 이전 형식 파일. 사용자가 확인하기 전에는 파일을 바꾸지 않는다.
+    #[error("이전 버전에서 만든 작업 파일입니다. 열려면 새 형식으로 바꿔야 합니다.")]
+    NeedsUpgrade,
     #[error("{0}")]
     InvalidXlsx(String),
     #[error("{0}")]
@@ -55,6 +58,7 @@ impl AppError {
             AppError::NoOpenFile => "no_open_file",
             AppError::NotClassMixFile => "not_classmix_file",
             AppError::ReadOnly => "read_only",
+            AppError::NeedsUpgrade => "needs_upgrade",
             AppError::InvalidXlsx(_) => "invalid_xlsx",
             AppError::InvalidInput(_) => "invalid_input",
             AppError::Io(_) => "io",

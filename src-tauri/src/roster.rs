@@ -31,6 +31,8 @@ pub struct StudentDto {
     pub match_method: Option<String>,
     pub memo: Option<String>,
     pub sort_name: Option<String>,
+    /// 전출 예정(반의 나머지 학생과 따로 50번부터 번호를 받는다)
+    pub transfer_out: bool,
     /// 동명이인 분리 규칙에 속하는지(규칙을 꺼도 구분 꼬리표는 항상 붙인다)
     pub same_name: bool,
 }
@@ -41,7 +43,8 @@ pub fn list_students(conn: &Connection, codec: Codec) -> AppResult<Vec<StudentDt
                 s.orig_class, s.orig_number, s.cur_class, s.cur_number, s.gender, s.birth_date, s.base_score,
                 s.match_method, s.memo, s.sort_name,
                 EXISTS (SELECT 1 FROM separation_member m JOIN separation_rule r ON r.id = m.rule_id
-                        WHERE m.student_id = s.id AND r.kind = 'same_name')
+                        WHERE m.student_id = s.id AND r.kind = 'same_name'),
+                s.transfer_out
          FROM student s ORDER BY s.cur_class, s.cur_number, s.id",
     )?;
     let mut out = Vec::new();
@@ -68,20 +71,21 @@ pub fn list_students(conn: &Connection, codec: Codec) -> AppResult<Vec<StudentDt
             memo: codec.get_opt_text("student.memo", id, v(15)?)?,
             sort_name: codec.get_opt_text("student.sort_name", id, v(16)?)?,
             same_name: r.get(17)?,
+            transfer_out: r.get(18)?,
         });
     }
     Ok(out)
 }
 
-/// 배치 변경이 건드릴 수 있는 학생 값: 현재 반·번호와 한글 표기.
-pub type StudentPlacement = (i64, i64, i64, Option<String>);
+/// 배치 변경이 건드릴 수 있는 학생 값: 현재 반·번호, 한글 표기, 전출 예정.
+pub type StudentPlacement = (i64, i64, i64, Option<String>, bool);
 
 pub fn list_student_placements(
     conn: &Connection,
     codec: Codec,
 ) -> AppResult<Vec<StudentPlacement>> {
     let mut stmt = conn.prepare(
-        "SELECT id, cur_class, cur_number, sort_name FROM student ORDER BY cur_class, cur_number, id",
+        "SELECT id, cur_class, cur_number, sort_name, transfer_out FROM student ORDER BY cur_class, cur_number, id",
     )?;
     let mut rows = stmt.query([])?;
     let mut placements = Vec::new();
@@ -92,6 +96,7 @@ pub fn list_student_placements(
             row.get(1)?,
             row.get(2)?,
             codec.get_opt_text("student.sort_name", id, row.get(3)?)?,
+            row.get(4)?,
         ));
     }
     Ok(placements)

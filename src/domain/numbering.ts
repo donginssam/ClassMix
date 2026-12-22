@@ -31,6 +31,9 @@ export type Slot<S extends NumberingStudent = NumberingStudent, G extends Number
 /** 번호 직접 수정·빈 번호로 만들 수 있는 가장 큰 번호 */
 export const MAX_STUDENT_NUMBER = 99;
 
+/** 전출 예정 학생이 받는 첫 번호 */
+export const TRANSFER_START_NUMBER = 50;
+
 const collator = new Intl.Collator("ko", { sensitivity: "base", numeric: true });
 
 /** 한글 표기 입력값 정리: 공백을 모두 지운다. 비면 null. */
@@ -125,6 +128,15 @@ export function numberSlots<S extends NumberingStudent, G extends NumberingGap>(
     else gaps.push({ ...slot.gap, number: i + 1 });
   });
   return { seats, gaps };
+}
+
+/**
+ * 전출 예정 학생의 번호: 가나다순으로 50번부터. 나머지 칸이 50번 이상까지 차 있으면 그 뒤에 붙인다.
+ * @param lastNumber 나머지 칸(학생·빈 번호)의 마지막 번호
+ */
+export function numberTransfers<S extends NumberingStudent>(transfers: S[], lastNumber: number): Map<number, number> {
+  const start = Math.max(TRANSFER_START_NUMBER, lastNumber + 1);
+  return new Map([...transfers].sort(compareStudents).map((s, i) => [s.id, start + i]));
 }
 
 /** 칸 목록에서 index 앞쪽으로 가장 가까운 학생 */

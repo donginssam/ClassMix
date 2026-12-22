@@ -17,8 +17,8 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { ClassSlot, MatrixRow } from "@/domain/boardMatrix";
 import { hasRomanLetters } from "@/domain/normalize";
-import { cleanReading } from "@/domain/numbering";
-import type { Violation } from "@/domain/separation";
+import { cleanReading, TRANSFER_START_NUMBER } from "@/domain/numbering";
+import { badgeLabels, type StudentIssue, type Violation } from "@/domain/separation";
 import type { ClassStats } from "@/domain/stats";
 import type { Gap, Numbering, RuleKind, Student } from "@/lib/api";
 import { formatScore, formatScoreDelta } from "@/lib/format";
@@ -37,15 +37,19 @@ export const headerHeight = (pdf: boolean) => (pdf ? 88 : 72);
 
 type CellViewPrefs = Pick<ViewPrefs, "showGender" | "showBirth" | "showScore" | "showPrev" | "showMemo">;
 
-export function columnMinWidth(prefs: CellViewPrefs, pdf: boolean) {
+export function columnMinWidth(prefs: CellViewPrefs, pdf: boolean, byScore: boolean) {
   return (
     // 이름 칸(약 6글자)과 메뉴 단추. 메모는 남는 폭에만 보인다.
-    132 + (prefs.showPrev ? 34 : 0) + (pdf && prefs.showScore ? 54 : 0) + (pdf && prefs.showBirth ? 54 : 0)
+    132 +
+    (byScore ? 34 : 0) +
+    (prefs.showPrev ? 34 : 0) +
+    (pdf && prefs.showScore ? 54 : 0) +
+    (pdf && prefs.showBirth ? 54 : 0)
   );
 }
 
-/** 왼쪽 번호 축. 가로로 스크롤해도 붙어 있다. */
-export function NumberAxis({ rows, pdf }: { rows: MatrixRow[]; pdf: boolean }) {
+/** 왼쪽 번호 축(성적순 보기에서는 반 안의 순서). 가로로 스크롤해도 붙어 있다. */
+export function NumberAxis({ rows, pdf, byScore }: { rows: MatrixRow[]; pdf: boolean; byScore: boolean }) {
   return (
     <div
       className="sticky left-0 z-20 shrink-0 border-r border-(--glass-border) bg-muted/85 backdrop-blur-xl"
@@ -55,7 +59,7 @@ export function NumberAxis({ rows, pdf }: { rows: MatrixRow[]; pdf: boolean }) {
         className="sticky top-0 z-30 flex items-end justify-center border-b border-(--glass-border) bg-muted pb-2 text-[11px] text-muted-foreground"
         style={{ height: headerHeight(pdf) }}
       >
-        번호
+        {byScore ? "성적순" : "번호"}
       </div>
       {rows.map((r) => (
         <div
@@ -74,6 +78,8 @@ export interface ClassColumnProps {
   cls: number;
   classCount: number;
   rows: MatrixRow[];
+  /** 성적순 보기. 줄이 번호가 아니므로 칸에 번호를 적는다. */
+  byScore: boolean;
   slotsByNumber: Map<number, ClassSlot[]>;
   stats: ClassStats;
   /** 학년 평균(기준성적) */
@@ -83,8 +89,7 @@ export interface ClassColumnProps {
   minWidth: number;
   numbering: Numbering;
   violations: Violation[];
-  /** 학생 → 위반 설명 */
-  studentIssues: Map<number, string[]>;
+  studentIssues: Map<number, StudentIssue[]>;
   ruleKinds: Map<number, Set<RuleKind>>;
   showPdf: boolean;
   readOnly: boolean;
@@ -92,7 +97,7 @@ export interface ClassColumnProps {
 }
 
 export const ClassColumn = memo(function ClassColumn(props: ClassColumnProps) {
-  const { cls, rows, slotsByNumber, stats, numbering, violations, showPdf: pdf, readOnly, nameOf } = props;
+  const { cls, rows, byScore, slotsByNumber, stats, numbering, violations, showPdf: pdf, readOnly, nameOf } = props;
   const { setNodeRef, isOver } = useDroppable({ id: `c-${cls}`, data: { cls }, disabled: readOnly });
   const preview = useBoardUi((s) => s.previewViolation.has(cls));
   const prefs = useBoardUi(
@@ -104,7 +109,12 @@ export const ClassColumn = memo(function ClassColumn(props: ClassColumnProps) {
       showMemo,
     })),
   );
-  const lastNumber = Math.max(stats.lastNumber, ...[...slotsByNumber.keys()]);
+  const lastNumber = Math.max(
+    byScore ? 0 : stats.lastNumber,
+    ...[...slotsByNumber].flatMap(([n, slots]) =>
+      byScore || slots.some((slot) => slot.kind === "gap" || !slot.student.transferOut) ? [n] : [],
+    ),
+  );
 
   return (
     <section
@@ -209,6 +219,7 @@ export const ClassColumn = memo(function ClassColumn(props: ClassColumnProps) {
                   s={slot.student}
                   prefs={prefs}
                   pdf={pdf}
+                  showNumber={byScore}
                   classCount={props.classCount}
                   issues={props.studentIssues.get(slot.student.id)}
                   kinds={props.ruleKinds.get(slot.student.id)}
@@ -316,19 +327,13 @@ function GapCell({ gap, readOnly }: { gap: Gap; readOnly: boolean }) {
   );
 }
 
-const KIND_LABEL: Partial<Record<RuleKind, string>> = {
-  twin: "쌍둥이",
-  same_name: "동명이인",
-  group: "분리 규칙",
-  one_to_many: "분리 규칙",
-};
-
 type CellProps = {
   s: Student;
   prefs: CellViewPrefs;
   pdf: boolean;
+  showNumber: boolean;
   classCount: number;
-  issues?: string[];
+  issues?: StudentIssue[];
   kinds?: Set<RuleKind>;
   readOnly: boolean;
 };
@@ -383,6 +388,7 @@ const StudentCellBody = memo(function StudentCellBody({
   s,
   prefs,
   pdf,
+  showNumber,
   classCount,
   issues,
   kinds,
@@ -392,10 +398,9 @@ const StudentCellBody = memo(function StudentCellBody({
 }: CellBodyProps) {
   const roman = hasRomanLetters(s.name);
   const reading = cleanReading(s.sortName);
-  const moved = s.curClass !== s.origClass;
-  const kindLabels = [...new Set([...(kinds ?? [])].map((k) => KIND_LABEL[k]!))];
-  // 위반 중이면 '분리' 표시 하나로 충분하다.
-  const chips = issues ? kindLabels.filter((l) => l !== "분리 규칙") : kindLabels;
+  const kindLabels = badgeLabels(kinds ?? []);
+  // 하나만 보여 준다. 위반 중이면 위반한 규칙을 경고색으로 보여 주고, 나머지는 툴팁에 있다.
+  const badge = (issues ? badgeLabels(issues.map((i) => i.kind)) : kindLabels)[0];
 
   return (
     <>
@@ -424,16 +429,16 @@ const StudentCellBody = memo(function StudentCellBody({
         ) : (
           <Chip className="border-moved text-moved">한글 미입력</Chip>
         ))}
-      {issues && <Chip className="border-destructive text-destructive">분리</Chip>}
-      {moved && <Chip className="border-transparent font-semibold text-moved">{s.origClass}반에서</Chip>}
-      {chips.map((l) => (
-        <Chip key={l} className="border-line-strong text-muted-foreground">
-          {l}
+      {s.transferOut && <Chip className="border-foreground/40 text-foreground">전출</Chip>}
+      {badge && (
+        <Chip className={issues ? "border-destructive text-destructive" : "border-line-strong text-muted-foreground"}>
+          {badge}
         </Chip>
-      ))}
+      )}
       {prefs.showMemo && s.memo && <span className="min-w-0 truncate text-[11px] text-muted-foreground">{s.memo}</span>}
 
       <span className="ml-auto flex shrink-0 items-center gap-2 pl-1 text-[11px] font-normal text-muted-foreground">
+        {showNumber && <span>{s.curNumber}번</span>}
         {prefs.showPrev && <span>{s.prevClass}반</span>}
         {pdf && prefs.showBirth && <span>{s.birthDate?.slice(2) ?? "–"}</span>}
         {pdf && prefs.showScore && (
@@ -471,6 +476,7 @@ function sameCellBodyProps(prev: CellBodyProps, next: CellBodyProps) {
     prev.s === next.s &&
     prev.prefs === next.prefs &&
     prev.pdf === next.pdf &&
+    prev.showNumber === next.showNumber &&
     prev.classCount === next.classCount &&
     prev.kinds === next.kinds &&
     prev.readOnly === next.readOnly &&
@@ -488,17 +494,24 @@ function StudentTooltipDetails({
 }: {
   student: Student;
   kindLabels: string[];
-  issues?: string[];
+  issues?: StudentIssue[];
 }) {
   return (
     <div className="grid gap-0.5">
-      <div>
-        나이스 기본 편성: {s.origClass}반 {s.origNumber}번{s.curClass !== s.origClass && " → 반이 바뀜"}
-      </div>
+      {s.curClass !== s.origClass ? (
+        <div>
+          원래 {s.origClass}반 {s.origNumber}번에서 옮겨 온 학생입니다.
+        </div>
+      ) : (
+        <div>
+          나이스 기본 편성: {s.origClass}반 {s.origNumber}번
+        </div>
+      )}
+      {s.transferOut && <div>전출 예정 학생입니다. 번호를 {TRANSFER_START_NUMBER}번부터 따로 매깁니다.</div>}
       {kindLabels.length > 0 && <div>{kindLabels.join(", ")} 대상</div>}
-      {issues?.map((t) => (
-        <div key={t} className="font-medium">
-          분리 위반: {t}
+      {issues?.map(({ text }) => (
+        <div key={text} className="font-medium">
+          분리 위반: {text}
         </div>
       ))}
       {s.memo && <div>메모: {s.memo}</div>}
@@ -531,10 +544,17 @@ function StudentMenuItems({
         </DropdownMenuSubContent>
       </DropdownMenuSub>
       <DropdownMenuSeparator />
-      <DropdownMenuItem onSelect={() => openDialog({ kind: "number", studentId: s.id })}>
-        번호 직접 수정…
+      <DropdownMenuItem onSelect={() => void actions.setTransferOut(s.id, !s.transferOut)}>
+        {s.transferOut ? "전출 예정 취소" : `전출 예정(${TRANSFER_START_NUMBER}번부터)`}
       </DropdownMenuItem>
-      <DropdownMenuItem onSelect={() => void actions.addGapBefore(s.id)}>앞에 빈 번호 넣기</DropdownMenuItem>
+      {!s.transferOut && (
+        <>
+          <DropdownMenuItem onSelect={() => openDialog({ kind: "number", studentId: s.id })}>
+            번호 직접 수정…
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => void actions.addGapBefore(s.id)}>앞에 빈 번호 넣기</DropdownMenuItem>
+        </>
+      )}
       {roman && (
         <DropdownMenuItem onSelect={() => openDialog({ kind: "reading", studentIds: [s.id] })}>
           한글 표기 {hasReading ? "수정" : "입력"}…

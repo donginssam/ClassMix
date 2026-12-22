@@ -67,8 +67,16 @@ pub struct ReadingChange {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TransferChange {
+    pub student_id: i64,
+    pub from: bool,
+    pub to: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ChangeSet {
-    /// 'swap' | 'move' | 'renumber' | 'set_number' | 'gap_add' | 'gap_remove' | 'gap_edit' | 'set_reading' | 'reset'
+    /// 'swap' | 'move' | 'renumber' | 'set_number' | 'gap_add' | 'gap_remove' | 'gap_edit' | 'set_reading' | 'set_transfer' | 'reset'
     pub action: String,
     /// 이력에 보여 줄 설명. 예) "김나래 3반 → 5반"
     pub label: String,
@@ -80,6 +88,9 @@ pub struct ChangeSet {
     pub numbering: Vec<NumberingChange>,
     #[serde(default)]
     pub readings: Vec<ReadingChange>,
+    /// 전출 예정 표시. v1 파일의 이력에는 없다.
+    #[serde(default)]
+    pub transfers: Vec<TransferChange>,
 }
 
 const ACTIONS: &[&str] = &[
@@ -91,6 +102,7 @@ const ACTIONS: &[&str] = &[
     "gap_remove",
     "gap_edit",
     "set_reading",
+    "set_transfer",
     "reset",
 ];
 
@@ -100,6 +112,7 @@ impl ChangeSet {
             && self.gaps.iter().all(|g| g.before == g.after)
             && self.numbering.iter().all(|n| n.from == n.to)
             && self.readings.iter().all(|r| r.from == r.to)
+            && self.transfers.iter().all(|t| t.from == t.to)
     }
 
     /// 전·후를 뒤집은 변경 묶음(되돌리기용)
@@ -141,6 +154,15 @@ impl ChangeSet {
                     student_id: r.student_id,
                     from: r.to.clone(),
                     to: r.from.clone(),
+                })
+                .collect(),
+            transfers: self
+                .transfers
+                .iter()
+                .map(|t| TransferChange {
+                    student_id: t.student_id,
+                    from: t.to,
+                    to: t.from,
                 })
                 .collect(),
         }
@@ -345,6 +367,16 @@ fn apply_in_tx(
                 rc.student_id
             ],
         )?;
+    }
+
+    for t in &cs.transfers {
+        let n = tx.execute(
+            "UPDATE student SET transfer_out = ?1 WHERE id = ?2 AND transfer_out = ?3",
+            params![t.to, t.student_id, t.from],
+        )?;
+        if n != 1 {
+            return Err(stale());
+        }
     }
 
     // 결과 검사: 같은 반 번호 중복(학생·빈 번호 포함)
@@ -622,6 +654,7 @@ mod tests {
                 from: "original".into(),
                 to: "sorted".into(),
             }],
+            transfers: vec![],
             readings: vec![],
         }
     }
@@ -721,6 +754,7 @@ mod tests {
                 after: [before.clone(), vec![row(n)]].concat(),
             }],
             numbering: vec![],
+            transfers: vec![],
             readings: vec![],
         };
         let err = apply_change(&mut conn, PLAIN, &cs(MAX_MANUAL_GAP_NUMBER + 1)).unwrap_err();
@@ -759,6 +793,7 @@ mod tests {
                 after: before.clone(),
             }],
             numbering: vec![],
+            transfers: vec![],
             readings: vec![],
         };
         apply_change(&mut conn, PLAIN, &remove).unwrap();
@@ -780,6 +815,7 @@ mod tests {
                     after: renamed,
                 }],
                 numbering: vec![],
+                transfers: vec![],
                 readings: vec![],
             },
         )
@@ -814,9 +850,39 @@ mod tests {
                 after: vec![],
             }],
             numbering: vec![],
+            transfers: vec![],
             readings: vec![],
         };
         // 기준 키가 다르므로 어긋남
+        assert!(apply_change(&mut conn, PLAIN, &cs).is_err());
+    }
+
+    #[test]
+    fn transfer_flag_applies_undoes_and_rejects_stale_values() {
+        let (_d, mut conn) = sample_db();
+        let from = seat(&conn, 1);
+        let flag = |conn: &Connection| -> bool {
+            conn.query_row("SELECT transfer_out FROM student WHERE id = 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        };
+        let mut cs = mv(1, from, (from.0, 50));
+        cs.action = "set_transfer".into();
+        cs.transfers = vec![TransferChange {
+            student_id: 1,
+            from: false,
+            to: true,
+        }];
+        apply_change(&mut conn, PLAIN, &cs).unwrap();
+        assert_eq!((seat(&conn, 1), flag(&conn)), ((from.0, 50), true));
+        undo(&mut conn, PLAIN).unwrap();
+        assert_eq!((seat(&conn, 1), flag(&conn)), (from, false));
+        redo(&mut conn, PLAIN).unwrap();
+        assert!(flag(&conn));
+        // 이미 전출 예정인 학생을 다시 표시하는 변경은 화면이 낡은 것이다.
+        cs.students.clear();
+        cs.numbering.clear();
         assert!(apply_change(&mut conn, PLAIN, &cs).is_err());
     }
 
@@ -829,6 +895,7 @@ mod tests {
             students: vec![],
             gaps: vec![],
             numbering: vec![],
+            transfers: vec![],
             readings: vec![ReadingChange {
                 student_id: 1,
                 from: from.map(Into::into),

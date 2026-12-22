@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { openWorkFileWithDialog, saveWorkFileAsWithDialog } from "@/lib/fileActions";
 import { IS_MAC, isHelpKey, isTypingTarget } from "@/lib/platform";
 import { subscribeToTauri } from "@/lib/tauriListener";
+import { useUpgradePrompt } from "@/store/upgradePrompt";
 import { useWorkspace } from "@/store/workspace";
 import { useBoardUi } from "./uiStore";
 
@@ -32,6 +33,7 @@ export function useBoardShortcuts(readOnly: boolean) {
   const redo = useWorkspace((s) => s.redo);
   const clearSelection = useBoardUi((s) => s.clearSelection);
   const dialog = useBoardUi((s) => s.dialog);
+  const asking = useUpgradePrompt((s) => s.open);
   const openDialog = useBoardUi((s) => s.openDialog);
   const setHighlight = useBoardUi((s) => s.setHighlight);
   // macOS: 메뉴의 [실행 취소/복귀](Cmd+Z, Cmd+Shift+Z)가 이벤트로 온다. 입력칸에서는 글자 되돌리기로 쓴다.
@@ -42,7 +44,7 @@ export function useBoardShortcuts(readOnly: boolean) {
         document.execCommand(kind);
         return;
       }
-      if (useBoardUi.getState().dialog || readOnly) return;
+      if (useBoardUi.getState().dialog || useUpgradePrompt.getState().open || readOnly) return;
       void (kind === "undo" ? undo() : redo());
     };
     const stopUndo = subscribeToTauri(
@@ -61,7 +63,7 @@ export function useBoardShortcuts(readOnly: boolean) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const command = boardShortcut(e, !!dialog, IS_MAC);
+      const command = boardShortcut(e, !!dialog || asking, IS_MAC);
       if (!command) return;
       e.preventDefault();
       switch (command) {
@@ -96,6 +98,6 @@ export function useBoardShortcuts(readOnly: boolean) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [dialog, readOnly, undo, redo, openDialog, clearSelection, setHighlight]);
+  }, [dialog, asking, readOnly, undo, redo, openDialog, clearSelection, setHighlight]);
   return searchRef;
 }

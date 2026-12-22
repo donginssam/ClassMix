@@ -8,6 +8,26 @@ export const RULE_KIND_LABEL: Record<RuleKind, string> = {
   same_name: "동명이인",
 };
 
+const BADGE_LABEL: Record<RuleKind, string> = {
+  twin: "쌍둥이",
+  same_name: "동명이인",
+  group: "분리 규칙",
+  one_to_many: "분리 규칙",
+};
+const BADGE_ORDER: RuleKind[] = ["twin", "same_name", "group", "one_to_many"];
+
+/** 학생 칸 표시 문구: 쌍둥이 → 동명이인 → 분리 규칙 순서, 중복 없이 */
+export function badgeLabels(kinds: Iterable<RuleKind>): string[] {
+  const set = new Set(kinds);
+  return [...new Set(BADGE_ORDER.filter((k) => set.has(k)).map((k) => BADGE_LABEL[k]))];
+}
+
+/** 학생이 걸린 위반 하나 */
+export interface StudentIssue {
+  kind: RuleKind;
+  text: string;
+}
+
 export interface Violation {
   rule: Rule;
   cls: number;

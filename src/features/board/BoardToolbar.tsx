@@ -8,6 +8,8 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuShortcut,
   DropdownMenuTrigger,
@@ -135,6 +137,19 @@ export function BoardToolbar({ violationCount }: { violationCount: number }) {
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="min-w-48">
+            {hasPdf && (
+              <>
+                <DropdownMenuLabel>순서</DropdownMenuLabel>
+                <DropdownMenuRadioGroup
+                  value={prefs.orderBy}
+                  onValueChange={(v) => setPrefs({ orderBy: v === "score" ? "score" : "number" })}
+                >
+                  <DropdownMenuRadioItem value="number">번호순</DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value="score">기준성적순</DropdownMenuRadioItem>
+                </DropdownMenuRadioGroup>
+                <DropdownMenuSeparator />
+              </>
+            )}
             <DropdownMenuLabel>표시</DropdownMenuLabel>
             <DropdownMenuCheckboxItem checked={prefs.showPrev} onCheckedChange={(v) => setPrefs({ showPrev: !!v })}>
               이전 반

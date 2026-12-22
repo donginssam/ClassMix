@@ -33,7 +33,7 @@ export function BoardScreen() {
           <BalanceMeters stats={stats} showPdf={hasPdf} />
           {prefs.statsOpen && <StatsPanel stats={stats} showPdf={hasPdf} />}
 
-          <BoardSelection />
+          <BoardSelection metrics={metrics} />
           <BoardGrid metrics={metrics} />
 
           <footer className="shrink-0 px-5 pt-0.5 pb-2 text-xs text-muted-foreground">

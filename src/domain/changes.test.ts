@@ -10,6 +10,7 @@ import {
   setNumber,
   setNumberPreview,
   setReadings,
+  setTransferOut,
   swapStudents,
   type BoardState,
 } from "./changes";
@@ -186,5 +187,60 @@ describe("나이스 기본 편성으로 되돌리기", () => {
     expect(roster(s, 2)).toEqual(["1 이수민"]);
     expect(s.gaps.every((g) => g.origin === "import")).toBe(true);
     expect(s.classStates.every((c) => c.numbering === "original")).toBe(true);
+  });
+});
+
+describe("전출 예정", () => {
+  const mark = (b: BoardState, name: string, on = true) => apply(b, ok(setTransferOut(b, idOf(b, name), on)));
+
+  it("50번으로 옮기고 나머지는 당긴다. 여럿이면 가나다순으로 50번부터 매긴다", () => {
+    let s = mark(board([["김가람", "박나래", "이다온", "홍하늘"]]), "이다온");
+    expect(roster(s, 1)).toEqual(["1 김가람", "2 박나래", "3 홍하늘", "50 이다온"]);
+    s = mark(s, "김가람");
+    expect(roster(s, 1)).toEqual(["1 박나래", "2 홍하늘", "50 김가람", "51 이다온"]);
+    s = mark(s, "김가람", false);
+    expect(roster(s, 1)).toEqual(["1 김가람", "2 박나래", "3 홍하늘", "50 이다온"]);
+  });
+
+  it("이동·바꾸기를 해도 50번대를 지킨다", () => {
+    let s = mark(
+      mark(
+        board([
+          ["김가람", "홍하늘"],
+          ["박나래", "이다온"],
+        ]),
+        "홍하늘",
+      ),
+      "이다온",
+    );
+    s = apply(s, ok(moveStudent(s, idOf(s, "홍하늘"), 2)));
+    expect(roster(s, 1)).toEqual(["1 김가람"]);
+    expect(roster(s, 2)).toEqual(["1 박나래", "50 이다온", "51 홍하늘"]);
+    s = apply(s, ok(swapStudents(s, idOf(s, "김가람"), idOf(s, "이다온"))));
+    expect(roster(s, 1)).toEqual(["50 이다온"]);
+    expect(roster(s, 2)).toEqual(["1 김가람", "2 박나래", "50 홍하늘"]);
+  });
+
+  it("다른 학생의 번호 수정과 빈 번호는 전출 예정 학생을 밀지 않는다", () => {
+    let s = mark(board([["김가람", "박나래", "홍하늘"]]), "김가람");
+    s = apply(s, ok(addGapBefore(s, idOf(s, "홍하늘"))));
+    expect(roster(s, 1)).toEqual(["1 박나래", "2 (빈)", "3 홍하늘", "50 김가람"]);
+    s = apply(s, ok(removeGap(s, s.gaps[0].id)));
+    expect(roster(s, 1)).toEqual(["1 박나래", "2 홍하늘", "50 김가람"]);
+    const r = setNumber(s, idOf(s, "김가람"), 3);
+    expect(!r.ok && r.error).toContain("전출 예정을 먼저 취소");
+  });
+
+  it("나머지 학생이 50번 이상까지 있으면 그 뒤에 붙인다", () => {
+    const names = Array.from({ length: 51 }, (_, i) => `학생${String(i + 1).padStart(2, "0")}`);
+    const s = mark(board([names]), "학생01");
+    expect(roster(s, 1).slice(-2)).toEqual(["50 학생51", "51 학생01"]);
+  });
+
+  it("나이스 기본 편성으로 되돌리면 표시도 지운다", () => {
+    let s = mark(board([["김가람", "박나래"]]), "김가람");
+    s = apply(s, ok(resetToOriginal(s)));
+    expect(roster(s, 1)).toEqual(["1 김가람", "2 박나래"]);
+    expect(s.students.some((x) => x.transferOut)).toBe(false);
   });
 });

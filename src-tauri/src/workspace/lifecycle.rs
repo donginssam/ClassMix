@@ -205,9 +205,10 @@ pub(super) fn create_workspace_with(
     }))
 }
 
-pub(crate) fn open(state: &AppState, path: &Path) -> AppResult<OpenResult> {
+/// `upgrade`: 이전 형식 파일을 새 형식으로 바꿔도 된다고 사용자가 확인했는지
+pub(crate) fn open(state: &AppState, path: &Path, upgrade: bool) -> AppResult<OpenResult> {
     // 새 파일을 먼저 열어 본 뒤에 지금 파일을 닫는다(ClassMix 파일이 아니거나 못 열면 지금 파일을 그대로 둔다).
-    let (conn, outcome) = db::open_existing(path)?;
+    let (conn, outcome) = db::open_with_upgrade(path, upgrade)?;
     let wf = WorkFile::new(path.to_path_buf(), conn, outcome.read_only)?;
     let workspace = workspace_info(&wf)?;
     let mut warnings = Vec::new();

@@ -47,13 +47,16 @@ export function reuseStudentPlacements(
   if (previous.length !== placements.length) return null;
   const students: Student[] = [];
   let identical = true;
-  for (const [id, curClass, curNumber, sortName] of placements) {
+  for (const [id, curClass, curNumber, sortName, transferOut] of placements) {
     const old = byId.get(id);
     if (!old) return null;
     const student =
-      old.curClass === curClass && old.curNumber === curNumber && old.sortName === sortName
+      old.curClass === curClass &&
+      old.curNumber === curNumber &&
+      old.sortName === sortName &&
+      old.transferOut === transferOut
         ? old
-        : { ...old, curClass, curNumber, sortName };
+        : { ...old, curClass, curNumber, sortName, transferOut };
     if (student !== previous[students.length]) identical = false;
     students.push(student);
   }

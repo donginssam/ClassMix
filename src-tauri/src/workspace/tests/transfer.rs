@@ -22,6 +22,7 @@ fn merge_file_asks_for_its_password_and_rejects_the_open_file() {
         let file = MergeFile {
             path: path.to_string_lossy().into_owned(),
             password: password.map(str::to_string),
+            upgrade: false,
         };
         check_merge(&state, session, &file)
     };

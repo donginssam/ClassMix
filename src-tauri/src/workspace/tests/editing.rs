@@ -29,6 +29,7 @@ fn reading_change(from: Option<&str>, to: &str) -> ChangeSet {
         students: vec![],
         gaps: vec![],
         numbering: vec![],
+        transfers: vec![],
         readings: vec![changes::ReadingChange {
             student_id: 1,
             from: from.map(str::to_owned),
@@ -149,8 +150,8 @@ fn delayed_writes_cannot_modify_reopened_session() {
     let path = dir.path().join("t.mix");
     drop(conn);
     let state = AppState::default();
-    let stale = open(&state, &path).unwrap().workspace.session_id;
-    let current = open(&state, &path).unwrap().workspace.session_id;
+    let stale = open(&state, &path, false).unwrap().workspace.session_id;
+    let current = open(&state, &path, false).unwrap().workspace.session_id;
     assert_ne!(stale, current);
     let change = apply_board_change(&state, current, &reading_change(None, "가람"))
         .unwrap()
@@ -218,7 +219,7 @@ fn switched_file_rejects_previous_sessions_edits_before_validation_or_writes() {
     let (dir, conn) = crate::test_support::sample_db();
     drop(conn);
     let state = AppState::default();
-    let previous = open(&state, &dir.path().join("t.mix"))
+    let previous = open(&state, &dir.path().join("t.mix"), false)
         .unwrap()
         .workspace
         .session_id;

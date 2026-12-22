@@ -177,3 +177,23 @@ test("한글 표기 안내는 가져온 세션에서 다른 대화상자가 닫�
   openPendingReadingPrompt(1);
   expect(ui().dialog).toBeNull();
 });
+
+test("성적이 비슷한 학생은 PDF가 있고 고칠 수 있을 때 한 명만 고르면 추천한다", () => {
+  const render = (readOnly: boolean, pdfLinkedCount: number, selected: number[]) => {
+    prepareBoard(readOnly);
+    const { workspace, students } = useWorkspace.getState();
+    const scored = students.map((s) => ({ ...s, baseScore: 50000 + s.id }));
+    useWorkspace.setState({
+      workspace: { ...workspace!, pdfLinkedCount },
+      students: scored,
+      studentsById: new Map(scored.map((s) => [s.id, s])),
+    });
+    useBoardUi.setState({ selected });
+    return renderToStaticMarkup(createElement(TooltipProvider, null, createElement(BoardScreen)));
+  };
+  const label = 'aria-label="성적이 비슷한 학생"';
+  expect(render(false, 2, [1])).toContain(label);
+  expect(render(false, 2, [1, 2])).not.toContain(label);
+  expect(render(false, 0, [1])).not.toContain(label);
+  expect(render(true, 2, [1])).not.toContain(label);
+});

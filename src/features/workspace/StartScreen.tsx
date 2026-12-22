@@ -21,6 +21,7 @@ import { openWorkFilePath, openWorkFileWithDialog } from "@/lib/fileActions";
 import { isHelpKey, shortcut } from "@/lib/platform";
 import { useFileDrop } from "@/lib/useFileDrop";
 import { cn } from "@/lib/utils";
+import { useUpgradePrompt } from "@/store/upgradePrompt";
 
 function formatDate(iso: string) {
   const d = new Date(iso);
@@ -64,7 +65,8 @@ export function StartScreen({ onCreate }: { onCreate: () => void }) {
   const hovering = useFileDrop("mix", (path) => run(() => openWorkFilePath(path)));
 
   // 단축키: Ctrl+N 새로 만들기, Ctrl+O 열기, F1/? 도움말
-  const dialogOpen = settingsOpen || helpOpen;
+  const asking = useUpgradePrompt((s) => s.open);
+  const dialogOpen = settingsOpen || helpOpen || asking;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (dialogOpen) return;

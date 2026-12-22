@@ -16,6 +16,7 @@ export function BoardGrid({ metrics }: { metrics: BoardMetrics }) {
     stats,
     classes,
     rows,
+    byScore,
     devScale,
     nameOf,
     studentIssues,
@@ -27,9 +28,14 @@ export function BoardGrid({ metrics }: { metrics: BoardMetrics }) {
   const readOnly = workspace.readOnly;
   const hasPdf = workspace.pdfLinkedCount > 0;
   const byId = useWorkspace((s) => s.studentsById);
-  const colMinWidth = columnMinWidth(prefs, hasPdf);
+  const colMinWidth = columnMinWidth(prefs, hasPdf, byScore);
 
   const hasSelection = useBoardUi((s) => s.highlight.size > 0 || s.selected.some((id) => byId.has(id)));
+  // 추천이 나오는 동안에는 선택 막대가 두 줄(좁은 창에서는 세 줄)이다.
+  const suggesting = useBoardUi((s) => {
+    const students = s.selected.flatMap((id) => byId.get(id) ?? []);
+    return !readOnly && hasPdf && students.length === 1 && !students[0].transferOut;
+  });
   const { dragId, context } = useBoardDrag(workspace.sessionId, metrics);
   const dragStudent = dragId != null ? byId.get(dragId) : null;
 
@@ -40,18 +46,19 @@ export function BoardGrid({ metrics }: { metrics: BoardMetrics }) {
         className={cn(
           "flex min-h-0 flex-1 flex-col px-3 pb-2",
           // 아래쪽 선택 막대가 마지막 줄을 가리지 않게
-          hasSelection && "pb-20",
+          hasSelection && (suggesting ? "pb-30 max-xl:pb-36" : "pb-20"),
         )}
       >
         <main data-tour="board" className="glass-strong min-h-0 flex-1 overflow-auto rounded-2xl select-none">
           <div className="flex w-max min-w-full">
-            <NumberAxis rows={rows} pdf={hasPdf} />
+            <NumberAxis rows={rows} pdf={hasPdf} byScore={byScore} />
             {classes.map((c) => (
               <ClassColumn
                 key={c.cls}
                 cls={c.cls}
                 classCount={classCount}
                 rows={rows}
+                byScore={byScore}
                 slotsByNumber={c.slotsByNumber}
                 stats={stats.classes[c.cls - 1]}
                 overallMean={stats.overallMean}

@@ -10,6 +10,7 @@ import {
   resetToOriginal,
   setNumber,
   setReadings,
+  setTransferOut,
   swapStudents,
   type BoardState,
 } from "@/domain/changes";
@@ -79,6 +80,17 @@ export const actions = {
   renumber: (classes: number[]) => run(renumberClasses(boardState(), classes)),
   setNumber: (studentId: number, n: number) => run(setNumber(boardState(), studentId, n)),
   addGapBefore: (studentId: number) => run(addGapBefore(boardState(), studentId)),
+  setTransferOut: async (studentId: number, transferOut: boolean) => {
+    const ok = await run(setTransferOut(boardState(), studentId, transferOut));
+    const s = useWorkspace.getState().studentsById.get(studentId);
+    // 표 맨 아래로 옮겨져 화면 밖일 수 있으므로 바뀐 번호를 알린다.
+    if (ok && s)
+      toast.success(
+        `${s.nameNorm} 학생${transferOut ? "을 전출 예정으로 표시했습니다" : "의 전출 예정을 취소했습니다"}.`,
+        { description: `${s.curClass}반 ${s.curNumber}번이 되었습니다.` },
+      );
+    return ok;
+  },
   removeGap: (gapId: number) => run(removeGap(boardState(), gapId)),
   editGapName: (gapId: number, name: string | null) => run(editGapName(boardState(), gapId, name)),
   reset: () => run(resetToOriginal(boardState())),

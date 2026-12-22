@@ -343,11 +343,11 @@ fn open_copy_save_as_and_close_keep_their_session_contract() {
     state.request_open(original.clone());
     assert_eq!(state.take_launch_file().unwrap().as_ref(), Some(&original));
     assert!(state.take_launch_file().unwrap().is_none());
-    let opened = open(&state, &original).unwrap();
+    let opened = open(&state, &original, false).unwrap();
     let session = opened.workspace.session_id;
     let before = open_file_summary(&state);
     assert_eq!(before.3, 240);
-    assert!(open(&state, &next).is_err());
+    assert!(open(&state, &next, false).is_err());
     assert_eq!(open_file_summary(&state), before);
 
     save_copy(&state, session, &backup).unwrap();
@@ -369,7 +369,13 @@ fn open_copy_save_as_and_close_keep_their_session_contract() {
         save_copy(&state, switched, &backup),
         Err(AppError::NoOpenFile)
     ));
-    assert_eq!(open(&state, &backup).unwrap().workspace.student_count, 240);
+    assert_eq!(
+        open(&state, &backup, false)
+            .unwrap()
+            .workspace
+            .student_count,
+        240
+    );
 }
 
 #[test]

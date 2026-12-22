@@ -465,6 +465,7 @@ mod tests {
                 from: "original".into(),
                 to: "sorted".into(),
             }],
+            transfers: vec![],
             readings: vec![],
         };
         changes::apply_change(&mut conn, PLAIN, &cs).unwrap();

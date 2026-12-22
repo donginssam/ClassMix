@@ -26,6 +26,8 @@ export interface ViewPrefs {
   showScore: boolean;
   showPrev: boolean;
   showMemo: boolean;
+  /** 편성표를 세우는 순서. 성적순은 PDF를 가져온 파일에서만 쓴다. */
+  orderBy: "number" | "score";
   statsOpen: boolean;
   historyOpen: boolean;
 }
@@ -37,6 +39,7 @@ const DEFAULT_PREFS: ViewPrefs = {
   showScore: true,
   showPrev: true,
   showMemo: true,
+  orderBy: "number",
   statsOpen: false,
   historyOpen: false,
 };

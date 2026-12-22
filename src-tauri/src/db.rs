@@ -12,13 +12,13 @@ use crate::paths::{StagedFile, ensure_local_volume, resolve_parent};
 /// `PRAGMA application_id` 값. ASCII 'CMIX'.
 pub const APPLICATION_ID: i32 = 0x434D_4958;
 /// 현재 스키마 버전(`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i32 = 1;
+pub const SCHEMA_VERSION: i32 = 2;
 pub const FILE_EXTENSION: &str = "mix";
 
 const SCHEMA_V1: &str = include_str!("schema_v1.sql");
 
 /// 버전 n → n+1 로 올리는 마이그레이션. 인덱스 0 이 v1 → v2.
-const MIGRATIONS: &[&str] = &[];
+const MIGRATIONS: &[&str] = &[include_str!("migrate_v2.sql")];
 
 pub fn now() -> String {
     chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
@@ -130,6 +130,9 @@ pub fn empty_database(staged: &StagedFile) -> AppResult<Connection> {
     staged.reopen()?;
     configure(&conn)?;
     conn.execute_batch(SCHEMA_V1)?;
+    for sql in MIGRATIONS {
+        conn.execute_batch(sql)?;
+    }
     conn.pragma_update(None, "application_id", APPLICATION_ID)?;
     conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(conn)
@@ -190,9 +193,14 @@ pub fn backup_path_for(path: &Path) -> PathBuf {
     candidate
 }
 
-/// 기존 작업 파일을 연다. ClassMix 파일이 아니면 거절하고, 이전 버전이면 백업 후 마이그레이션,
-/// 앱보다 새 버전이면 읽기 전용으로 연다.
+/// 기존 작업 파일을 연다. 이전 형식 파일은 바꾸지 않고 `NeedsUpgrade`로 거절한다.
 pub fn open_existing(path: &Path) -> AppResult<(Connection, OpenOutcome)> {
+    open_with_upgrade(path, false)
+}
+
+/// 기존 작업 파일을 연다. ClassMix 파일이 아니면 거절하고, 앱보다 새 버전이면 읽기 전용으로 연다.
+/// 이전 버전이면 `upgrade`(사용자가 확인함)일 때만 백업 후 마이그레이션한다.
+pub fn open_with_upgrade(path: &Path, upgrade: bool) -> AppResult<(Connection, OpenOutcome)> {
     if !path.is_file() {
         return Err(AppError::Other(format!(
             "파일을 찾을 수 없습니다: {}",
@@ -223,6 +231,9 @@ pub fn open_existing(path: &Path) -> AppResult<(Connection, OpenOutcome)> {
 
     // 이전 버전 파일은 그 버전의 스키마로 검사한 뒤 마이그레이션하고, 결과를 현재 스키마로 다시 검사한다.
     validate_schema_at(&conn, version)?;
+    if version < SCHEMA_VERSION && !upgrade {
+        return Err(AppError::NeedsUpgrade);
+    }
     configure(&conn)?;
     if version < SCHEMA_VERSION {
         let backup = backup_path_for(path);
@@ -427,20 +438,66 @@ mod tests {
         assert_eq!(marker, (None, None));
     }
 
+    /// v0.2.0까지의 앱이 만든 v1 파일
+    fn create_v1(path: &Path) -> Connection {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(SCHEMA_V1).unwrap();
+        conn.pragma_update(None, "application_id", APPLICATION_ID)
+            .unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        conn.execute_batch(
+            "INSERT INTO meta (id, title, app_version, created_at, updated_at) VALUES (1, 'v1', '0.2.0', 'x', 'x');
+             INSERT INTO student (id, row_index, student_no, name, name_norm, prev_grade, prev_class, prev_number,
+                                  orig_class, orig_number, cur_class, cur_number)
+             VALUES (1, 2, '1', '김가람', '김가람', '1학년', 1, 1, 1, 1, 2, 7);",
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn v1_file_is_backed_up_and_migrated_with_its_data() {
+        let dir = tmp();
+        let path = dir.path().join("작업.mix");
+        drop(create_v1(&path));
+        // 확인하기 전에는 파일도 폴더도 그대로다.
+        let before = std::fs::read(&path).unwrap();
+        assert!(matches!(open_existing(&path), Err(AppError::NeedsUpgrade)));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(only_files(dir.path()), ["작업.mix"]);
+
+        let (conn, outcome) = open_with_upgrade(&path, true).unwrap();
+        assert!(!outcome.read_only);
+        let row: (String, i64, i64, bool) = conn
+            .query_row(
+                "SELECT name, cur_class, cur_number, transfer_out FROM student",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(row, ("김가람".into(), 2, 7, false));
+        assert_eq!(read_header(&conn).unwrap().1, SCHEMA_VERSION);
+        let backup = Connection::open(outcome.backup_path.unwrap()).unwrap();
+        assert_eq!(read_header(&backup).unwrap().1, 1);
+        validate_schema_at(&backup, 1).unwrap();
+        drop(conn);
+        // 한 번 올린 파일은 다시 백업하지 않는다.
+        assert!(open_existing(&path).unwrap().1.backup_path.is_none());
+    }
+
     #[test]
     fn schema_is_checked_against_the_files_own_version() {
-        // 가상의 v1 → v2 마이그레이션으로, 버전마다 다른 기준 스키마를 쓰는지 확인한다.
-        const ADD_COLUMN: &str = "ALTER TABLE student ADD COLUMN extra TEXT;";
+        // 버전마다 다른 기준 스키마를 쓰는지 확인한다.
         let dir = tmp();
-        let conn = create_new(&dir.path().join("v1.mix"), "v1").unwrap();
+        let conn = create_v1(&dir.path().join("v1.mix"));
         let v1 = reference_schema(&[]).unwrap();
-        let v2 = reference_schema(&[ADD_COLUMN]).unwrap();
+        let v2 = reference_schema(&MIGRATIONS[..1]).unwrap();
         assert!(compare_schema(&conn, &v1).is_ok());
         assert!(
             compare_schema(&conn, &v2).is_err(),
             "마이그레이션 전 파일은 v2와 다르다"
         );
-        conn.execute_batch(ADD_COLUMN).unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
         assert!(
             compare_schema(&conn, &v2).is_ok(),
             "마이그레이션한 파일은 v2와 같다"

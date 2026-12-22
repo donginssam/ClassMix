@@ -92,6 +92,9 @@ pub(crate) fn apply_pdf_mapping(
 pub struct MergeFile {
     pub(super) path: String,
     pub(super) password: Option<String>,
+    /// 이전 형식 파일을 새 형식으로 바꿔도 된다고 확인했는지
+    #[serde(default)]
+    pub(super) upgrade: bool,
 }
 
 /// 합칠 작업 파일을 연다. 지금 파일을 바꾸지 않고, 암호가 걸려 있으면 비밀번호가 필요하다(없으면 `Locked`).
@@ -107,7 +110,7 @@ fn open_merge_file(
             "지금 열려 있는 작업 파일입니다. 다른 학년 파일을 골라 주세요.",
         )
     })?;
-    let (conn, _) = db::open_existing(path)?;
+    let (conn, _) = db::open_with_upgrade(path, file.upgrade)?;
     let cipher = match (crypto::header(&conn)?, file.password.as_deref()) {
         (None, _) => None,
         (Some(_), None) => return Err(AppError::Locked),

@@ -54,6 +54,8 @@ export type CreatedFile = { report: ImportReport } & SaveResult;
 export interface MergeFile {
   path: string;
   password: string | null;
+  /** 이전 형식 파일을 새 형식으로 바꿔도 된다고 확인했는지 */
+  upgrade: boolean;
 }
 
 export interface OpenResult {
@@ -108,6 +110,8 @@ export interface Student {
   memo: string | null;
   sortName: string | null;
   sameName: boolean;
+  /** 전출 예정. 반의 나머지 학생과 따로 50번부터 번호를 받는다. */
+  transferOut: boolean;
 }
 
 export interface Gap {
@@ -170,7 +174,13 @@ export interface BoardData {
   canRedo: boolean;
 }
 
-export type StudentPlacement = [id: number, curClass: number, curNumber: number, sortName: string | null];
+export type StudentPlacement = [
+  id: number,
+  curClass: number,
+  curNumber: number,
+  sortName: string | null,
+  transferOut: boolean,
+];
 
 export interface WorkspaceSnapshot {
   workspace: WorkspaceInfo;
@@ -196,7 +206,16 @@ export interface GapRow {
 }
 
 export type ChangeAction =
-  "swap" | "move" | "renumber" | "set_number" | "gap_add" | "gap_remove" | "gap_edit" | "set_reading" | "reset";
+  | "swap"
+  | "move"
+  | "renumber"
+  | "set_number"
+  | "gap_add"
+  | "gap_remove"
+  | "gap_edit"
+  | "set_reading"
+  | "set_transfer"
+  | "reset";
 
 /** Rust `changes::ChangeSet`과 같은 모양. 바꾸기 전·후 값을 모두 담는다. */
 export interface ChangeSet {
@@ -206,6 +225,7 @@ export interface ChangeSet {
   gaps: { class: number; before: GapRow[]; after: GapRow[] }[];
   numbering: { class: number; from: Numbering; to: Numbering }[];
   readings: { studentId: number; from: string | null; to: string | null }[];
+  transfers: { studentId: number; from: boolean; to: boolean }[];
 }
 
 export interface ExportReport {
@@ -271,7 +291,8 @@ export const api = {
   previewXlsx: (path: string) => invoke<XlsxPreview>("preview_xlsx", { path }),
   createWorkFile: (sessionId: number | null, path: string, source: XlsxSource) =>
     invoke<CreatedFile>("create_work_file", { sessionId, path, source }),
-  openWorkFile: (path: string) => invoke<OpenResult>("open_work_file", { path }),
+  /** 이전 형식 파일이면 `upgrade` 없이는 바꾸지 않고 `needs_upgrade` 오류를 던진다. */
+  openWorkFile: (path: string, upgrade: boolean) => invoke<OpenResult>("open_work_file", { path, upgrade }),
   /** sessionId를 주면 그 세션이 열려 있을 때만 닫는다. */
   closeWorkFile: (sessionId?: number) => invoke<void>("close_work_file", { sessionId }),
   getWorkspaceSnapshot: (includeHistory: boolean, knownRosterVersion: string | null) =>

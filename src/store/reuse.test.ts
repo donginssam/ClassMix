@@ -53,27 +53,27 @@ describe("reuseStudentPlacements", () => {
   it("keeps the same array when every placement is unchanged", () => {
     expect(
       reuseStudentPlacements(previous, byId, [
-        [1, 1, 1, null],
-        [2, 1, 2, null],
+        [1, 1, 1, null, false],
+        [2, 1, 2, null, false],
       ]),
     ).toBe(previous);
   });
 
   it("applies placements in server order while retaining other student values and unchanged rows", () => {
     const students = reuseStudentPlacements(previous, byId, [
-      [2, 1, 2, null],
-      [1, 2, 1, "가람"],
+      [2, 1, 2, null, false],
+      [1, 2, 1, "가람", false],
     ]);
     expect(students?.[0]).toBe(second);
     expect(students?.[1]).toEqual({ ...first, curClass: 2, curNumber: 1, sortName: "가람" });
   });
 
   it("requires a full roster if the projected rows do not match the current roster", () => {
-    expect(reuseStudentPlacements(previous, byId, [[1, 1, 1, null]])).toBeNull();
+    expect(reuseStudentPlacements(previous, byId, [[1, 1, 1, null, false]])).toBeNull();
     expect(
       reuseStudentPlacements(previous, byId, [
-        [1, 1, 1, null],
-        [9, 1, 2, null],
+        [1, 1, 1, null, false],
+        [9, 1, 2, null, false],
       ]),
     ).toBeNull();
   });

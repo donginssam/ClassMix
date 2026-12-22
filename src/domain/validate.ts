@@ -112,6 +112,17 @@ export function validateForExport(input: ValidateInput): Issue[] {
       message: `빈 번호 ${gaps.length}개(일부러 비운 번호, 업로드 파일에서는 결번): ${detail}`,
     });
   }
+  const transfers = students
+    .filter((s) => s.transferOut)
+    .sort((a, b) => a.curClass - b.curClass || a.curNumber - b.curNumber);
+  if (transfers.length)
+    issues.push({
+      level: "info",
+      message: `전출 예정 학생 ${transfers.length}명(업로드 파일에도 이 번호로 들어감): ${transfers
+        .map((s) => `${s.curClass}반 ${s.curNumber}번 ${s.nameNorm}`)
+        .join(", ")}`,
+      studentIds: transfers.map((s) => s.id),
+    });
   const moved = students.filter((s) => s.curClass !== s.origClass).length;
   const renumbered = students.filter((s) => s.curClass === s.origClass && s.curNumber !== s.origNumber).length;
   issues.push({

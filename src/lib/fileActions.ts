@@ -1,8 +1,17 @@
 /** 작업 파일(.mix) 새로 만들기·열기·저장·닫기 동작. */
 import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import { toast } from "sonner";
-import { api, type CreatedFile, type SaveResult, type WorkspaceInfo, errorMessage, type XlsxSource } from "@/lib/api";
+import {
+  api,
+  type CreatedFile,
+  type SaveResult,
+  type WorkspaceInfo,
+  errorCode,
+  errorMessage,
+  type XlsxSource,
+} from "@/lib/api";
 import { fileNameOf } from "@/lib/path";
+import { confirmUpgrade } from "@/store/upgradePrompt";
 import { useWorkspace, type WorkspaceTransition } from "@/store/workspace";
 
 const MIX_FILTER = [{ name: "ClassMix 작업 파일", extensions: ["mix"] }];
@@ -71,11 +80,18 @@ async function syncAfterSave(transition?: WorkspaceTransition): Promise<boolean>
   }
 }
 
-export async function openWorkFilePath(path: string): Promise<boolean> {
+export async function openWorkFilePath(path: string, upgrade = false): Promise<boolean> {
   let res;
   try {
-    res = await api.openWorkFile(path);
+    res = await api.openWorkFile(path, upgrade);
   } catch (e) {
+    if (!upgrade && errorCode(e) === "needs_upgrade") {
+      const sessionId = useWorkspace.getState().workspace?.sessionId;
+      const ok = await confirmUpgrade(path);
+      // 묻는 사이에 다른 파일이 열렸으면 그 파일을 닫지 않는다.
+      if (!ok || useWorkspace.getState().workspace?.sessionId !== sessionId) return false;
+      return openWorkFilePath(path, true);
+    }
     toast.error("파일을 열지 못했습니다.", { description: errorMessage(e) });
     // 열기에 실패하면 지금 파일은 그대로 열려 있다. 화면을 Rust 상태와 맞춘다.
     await useWorkspace

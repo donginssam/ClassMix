@@ -1,5 +1,5 @@
 /**
- * 반별·전체 통계(§8.2).
+ * 반별·전체 통계(§8.2). 전출 예정 학생은 떠날 학생이므로 모든 값에서 뺀다.
  * 점수는 모두 100배 정수(0.01점 단위)로 계산한다. 평균도 정수 반올림(0.5 올림)으로 100배 정수를 만들어,
  * 실행 환경의 부동소수점 처리와 관계없이 같은 값이 나온다.
  */
@@ -58,7 +58,7 @@ export const THRESHOLDS = {
 };
 
 export function classStats(cls: number, students: Student[], gaps: Gap[]): ClassStats {
-  const members = students.filter((s) => s.curClass === cls);
+  const members = students.filter((s) => s.curClass === cls && !s.transferOut);
   const prevDist = new Map<number, number>();
   for (const s of members) prevDist.set(s.prevClass, (prevDist.get(s.prevClass) ?? 0) + 1);
   const scored = members.filter((s) => s.baseScore != null);
@@ -86,7 +86,8 @@ export function classStats(cls: number, students: Student[], gaps: Gap[]): Class
   };
 }
 
-export function overallStats(classCount: number, students: Student[], gaps: Gap[]): OverallStats {
+export function overallStats(classCount: number, allStudents: Student[], gaps: Gap[]): OverallStats {
+  const students = allStudents.filter((s) => !s.transferOut);
   const classes = Array.from({ length: classCount }, (_, i) => classStats(i + 1, students, gaps));
   const counts = classes.map((c) => c.count);
   const means = classes.flatMap((c) => (c.mean != null ? [c.mean] : []));

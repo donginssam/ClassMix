@@ -323,7 +323,7 @@ function ResetDialog({ open, onClose }: { open: boolean; onClose: () => void }) 
           <AlertDialogTitle>나이스 기본 편성으로 되돌릴까요?</AlertDialogTitle>
           <AlertDialogDescription className="grid gap-1">
             <span>모든 학생을 나이스에서 받은 반·번호로 되돌립니다.</span>
-            <span>직접 만든 빈 번호는 지웁니다.</span>
+            <span>직접 만든 빈 번호와 전출 예정 표시는 지웁니다.</span>
             <span>한글 표기·메모·분리 규칙은 그대로 둡니다.</span>
             <span>이 작업도 [되돌리기]로 취소할 수 있습니다.</span>
           </AlertDialogDescription>

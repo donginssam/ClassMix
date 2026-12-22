@@ -1,4 +1,5 @@
 import { useBoardUi } from "@/features/board/uiStore";
+import { useUpgradePrompt } from "@/store/upgradePrompt";
 import { useWorkspace } from "@/store/workspace";
 import { student } from "@/domain/testBoard";
 import type { CreatedFile, WorkspaceSnapshot } from "./api";
@@ -38,6 +39,7 @@ vi.mock("@/lib/api", () => ({
     saveWorkFileCopy: copy,
   },
   errorMessage: String,
+  errorCode: (e: { code?: string }) => e.code,
 }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setTitle: vi.fn() }) }));
 
@@ -215,6 +217,34 @@ test("열기 실패는 현재 보드의 선택과 대화상자를 보존한다",
   expect(ui().dialog?.kind).toBe("memo");
 });
 
+test("이전 형식 파일은 확인한 뒤에만 바꿔서 연다", async () => {
+  selectStudent();
+  openFile.mockReset();
+  toast.error.mockClear();
+  openFile.mockRejectedValue({ code: "needs_upgrade" });
+  const declined = openRequestedFile("이전.mix", { confirm: false });
+  await vi.waitFor(() => expect(useUpgradePrompt.getState()).toMatchObject({ open: true, path: "이전.mix" }));
+  useUpgradePrompt.getState().answer(false);
+  expect(await declined).toBe(false);
+  expect(useUpgradePrompt.getState().open).toBe(false);
+  expect(openFile.mock.calls).toEqual([["이전.mix", false]]);
+  expect(ui().selected).toEqual([1]);
+
+  openFile.mockReset();
+  openFile.mockRejectedValueOnce({ code: "needs_upgrade" });
+  openFile.mockResolvedValueOnce({ workspace: snapshot(2).workspace, warnings: [] });
+  refresh.mockResolvedValueOnce(snapshot(2));
+  const accepted = openRequestedFile("이전.mix", { confirm: false });
+  await vi.waitFor(() => expect(useUpgradePrompt.getState().open).toBe(true));
+  useUpgradePrompt.getState().answer(true);
+  expect(await accepted).toBe(true);
+  expect(openFile.mock.calls).toEqual([
+    ["이전.mix", false],
+    ["이전.mix", true],
+  ]);
+  expect(toast.error).not.toHaveBeenCalled();
+});
+
 test("같은 학생 ID가 있는 다른 파일에서는 보드를 다시 만들고 표시 설정만 유지한다", async () => {
   selectStudent();
   ui().setPrefs({ showBirth: true });
@@ -297,7 +327,7 @@ test("늦게 도착한 이전 갱신의 성공과 실패는 현재 보드에 영
 test("같은 명단 버전이라도 다른 세션의 배치만 받아 이전 학생에 적용하지 않는다", async () => {
   const partial = snapshot(2);
   partial.rosterVersion = "1";
-  partial.board = { ...partial.board!, students: null, studentPlacements: [[1, 2, 1, null]] };
+  partial.board = { ...partial.board!, students: null, studentPlacements: [[1, 2, 1, null, false]] };
   refresh.mockResolvedValueOnce(partial).mockResolvedValueOnce(snapshot(2, "다른 학생"));
   await store().refresh();
   expect(refresh).toHaveBeenLastCalledWith(false, null);

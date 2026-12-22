@@ -47,9 +47,10 @@ pub async fn open_work_file(
     app: AppHandle,
     state: State<'_, AppState>,
     path: String,
+    upgrade: bool,
 ) -> AppResult<OpenResult> {
     let path = PathBuf::from(path);
-    let result = lifecycle::open(&state, &path)?;
+    let result = lifecycle::open(&state, &path, upgrade)?;
     remember(&app, &path);
     Ok(result)
 }

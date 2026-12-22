@@ -741,6 +741,7 @@ mod tests {
                 students: vec![],
                 gaps: vec![],
                 numbering: vec![],
+                transfers: vec![],
                 readings: vec![ReadingChange {
                     student_id: grace.id,
                     from: None,
@@ -773,6 +774,7 @@ mod tests {
                     }],
                 }],
                 numbering: vec![],
+                transfers: vec![],
                 readings: vec![],
             },
         )
@@ -800,6 +802,7 @@ mod tests {
                 from: "original".into(),
                 to: "sorted".into(),
             }],
+            transfers: vec![],
             readings: vec![],
         }
     }
@@ -1602,6 +1605,7 @@ mod tests {
                     after: vec![row(Some("새전입생"))],
                 }],
                 numbering: vec![],
+                transfers: vec![],
                 readings: vec![],
             },
         )

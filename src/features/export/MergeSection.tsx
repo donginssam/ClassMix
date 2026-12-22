@@ -7,6 +7,7 @@ import { Label } from "@/components/ui/label";
 import { api, errorCode, errorMessage, type GradeCount, type MergeFile } from "@/lib/api";
 import { gradeLabel } from "@/lib/format";
 import { fileNameOf } from "@/lib/path";
+import { confirmUpgrade } from "@/store/upgradePrompt";
 
 export interface Merge {
   file: MergeFile;
@@ -49,7 +50,10 @@ export function MergeSection({
     } catch (e) {
       const code = errorCode(e);
       if (code === "locked") setLockedPath(file.path);
-      else {
+      else if (code === "needs_upgrade") {
+        setLockedPath(null);
+        if (await confirmUpgrade(file.path)) await check({ ...file, upgrade: true });
+      } else {
         if (code !== "wrong_password") setLockedPath(null);
         setError(errorMessage(e));
       }
@@ -67,7 +71,7 @@ export function MergeSection({
     });
     if (!path) return;
     setPassword("");
-    await check({ path, password: null });
+    await check({ path, password: null, upgrade: false });
   };
 
   return (
@@ -124,7 +128,7 @@ export function MergeSection({
           className="flex flex-col gap-1.5"
           onSubmit={(e) => {
             e.preventDefault();
-            if (password && !disabled) void check({ path: lockedPath, password });
+            if (password && !disabled) void check({ path: lockedPath, password, upgrade: false });
           }}
         >
           <Label htmlFor="merge-password">{fileNameOf(lockedPath)} 비밀번호</Label>

@@ -26,3 +26,14 @@ describe("성비 차", () => {
     expect(none.genderGap).toBeNull();
   });
 });
+
+it("leaves students who are transferring out of every statistic", () => {
+  const s = (name: string, curClass: number, curNumber: number, gender: "남" | "여", baseScore: number) =>
+    student({ name, curClass, curNumber, gender, baseScore });
+  const staying = [s("가", 1, 1, "남", 50000), s("나", 1, 2, "여", 60000), s("다", 2, 1, "여", 70000)];
+  const leaving = [
+    { ...s("최고", 1, 50, "남", 90000), prevClass: 9, origClass: 2, transferOut: true },
+    { ...s("최저", 1, 51, "남", 10000), transferOut: true },
+  ];
+  expect(overallStats(2, [...staying, ...leaving], [])).toEqual(overallStats(2, staying, []));
+});

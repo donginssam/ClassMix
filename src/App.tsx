@@ -9,6 +9,7 @@ import { ErrorBoundary } from "@/app/ErrorBoundary";
 import { BoardScreen } from "@/features/board/BoardScreen";
 import { CreateScreen } from "@/features/import-xlsx/CreateScreen";
 import { StartScreen } from "@/features/workspace/StartScreen";
+import { UpgradeDialog } from "@/features/workspace/UpgradeDialog";
 import { UnlockScreen } from "@/features/security/UnlockScreen";
 import { errorMessage } from "@/lib/api";
 import { closeWorkFile } from "@/lib/fileActions";
@@ -77,6 +78,7 @@ export default function App() {
           <ErrorBoundary>{screen}</ErrorBoundary>
         </div>
       </div>
+      <UpgradeDialog />
       <Toaster position="bottom-right" richColors closeButton />
     </TooltipProvider>
   );

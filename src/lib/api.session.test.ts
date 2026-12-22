@@ -12,7 +12,15 @@ const commands: Record<string, () => Promise<unknown>> = {
   save_work_file_copy: () => api.saveWorkFileCopy(sessionId, "사본.mix"),
   apply_pdf_mapping: () => api.applyPdfMapping(sessionId, "성적.pdf", "해시", [], []),
   apply_change: () =>
-    api.applyChange(sessionId, { action: "move", label: "이동", students: [], gaps: [], numbering: [], readings: [] }),
+    api.applyChange(sessionId, {
+      action: "move",
+      label: "이동",
+      students: [],
+      gaps: [],
+      numbering: [],
+      readings: [],
+      transfers: [],
+    }),
   undo_change: () => api.undoChange(sessionId),
   redo_change: () => api.redoChange(sessionId),
   set_memo: () => api.setMemo(sessionId, 1, "메모"),

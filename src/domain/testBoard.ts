@@ -22,6 +22,7 @@ export function student(p: Partial<Student> & { name: string; curClass: number; 
     memo: null,
     sortName: null,
     sameName: false,
+    transferOut: false,
     ...p,
   };
 }
@@ -63,6 +64,11 @@ export function apply(b: BoardState, cs: ChangeSet): BoardState {
       next = { ...next, curClass: m.to.c, curNumber: m.to.n };
     }
     if (r) next = { ...next, sortName: r.to };
+    const t = cs.transfers.find((x) => x.studentId === s.id);
+    if (t) {
+      if (t.from !== s.transferOut) throw new Error(`stale transfer ${s.nameNorm}`);
+      next = { ...next, transferOut: t.to };
+    }
     return next;
   });
   let gaps = b.gaps;

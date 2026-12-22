@@ -70,6 +70,7 @@ fn workspace_snapshot_reuses_roster_for_placement_edits_until_other_data_changes
         students: vec![],
         gaps: vec![],
         numbering: vec![],
+        transfers: vec![],
         readings: vec![changes::ReadingChange {
             student_id: id,
             from: student.sort_name.clone(),

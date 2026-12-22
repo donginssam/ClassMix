@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { buildBoardMatrix } from "./boardMatrix";
+import { buildBoardMatrix, buildScoreMatrix } from "./boardMatrix";
 import { gap, student } from "./testBoard";
 
 it("uses the most crowded class for each row and puts students before gaps", () => {
@@ -43,4 +43,42 @@ it("skips slots outside the class count when sizing rows", () => {
   ]);
   expect(classes).toHaveLength(2);
   expect(classes[0].slotsByNumber.get(2)).toEqual([{ kind: "student", number: 2, student: inside }]);
+});
+
+it("orders each class by score and keeps students without a score last", () => {
+  const s = (name: string, curClass: number, curNumber: number, baseScore: number | null) =>
+    student({ name, curClass, curNumber, baseScore });
+  const { rows, classes } = buildScoreMatrix(2, [
+    s("없음2", 1, 5, null),
+    s("낮음", 1, 1, 100),
+    s("없음1", 1, 2, null),
+    s("동점2", 1, 4, 900),
+    s("동점1", 1, 3, 900),
+    s("혼자", 2, 7, 500),
+  ]);
+  const names = (i: number) =>
+    [...classes[i].slotsByNumber].map(([n, [slot]]) => [n, slot.kind === "student" && slot.student.nameNorm]);
+
+  expect(rows.map((r) => r.number)).toEqual([1, 2, 3, 4, 5]);
+  expect(names(0)).toEqual([
+    [1, "동점1"],
+    [2, "동점2"],
+    [3, "낮음"],
+    [4, "없음1"],
+    [5, "없음2"],
+  ]);
+  expect(names(1)).toEqual([[1, "혼자"]]);
+});
+
+it("skips the unused numbers before transferring students", () => {
+  const { rows } = buildBoardMatrix(
+    2,
+    [
+      student({ name: "가", curClass: 1, curNumber: 1 }),
+      student({ name: "나", curClass: 1, curNumber: 3 }),
+      student({ name: "다", curClass: 2, curNumber: 51, transferOut: true }),
+    ],
+    [],
+  );
+  expect(rows.map((r) => r.number)).toEqual([1, 2, 3, 51]);
 });
